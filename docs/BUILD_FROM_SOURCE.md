@@ -9,7 +9,7 @@ This guide provides instructions for building and running VRKA on Windows 10 and
 - **Operating System**: Windows 10 or 11 (x64)
 - **Python**: Version 3.10, 3.11, or 3.12 (64-bit)
 - **Git**: For source version control
-- **FFmpeg & FFprobe**: Required for media muxing and audio conversion
+- **Internet connection**: The build downloads Python dependencies and verifies the pinned Deno archive. The app provisions checksum-verified FFmpeg and FFprobe when first needed.
 - **Inno Setup 6** *(Optional)*: Required only if compiling the Windows setup installer
 
 ---
@@ -49,17 +49,16 @@ python vrka_qml_app.py
 
 ## Step 4: Compiling Executable Packages
 
-### Building Standalone Executable
-To compile the standalone `dist\VRKA.exe` binary with PyInstaller:
+Build the portable executable and ZIP with:
 
 ```powershell
-pip install pyinstaller
-pyinstaller --clean --noconfirm VRKA-Windows.spec
+powershell -ExecutionPolicy Bypass -File .\build_windows.ps1 -SkipInstaller
 ```
 
-### Building Full Installer
-If you have Inno Setup 6 installed, run the build script:
+Install Inno Setup 6 and omit `-SkipInstaller` to also build the setup executable.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\build_windows.ps1
-```
+- Run `dist\VRKA.exe` or extract `dist\VRKA-Windows-x64-Portable.zip`.
+- Find the installer in `releases\VRKA-4.5.3-Build-021`.
+- The [Windows build workflow](https://github.com/MaverickRox/VRKA/actions/workflows/windows-build.yml) packages both files on Windows and uploads them as the `VRKA-Windows-x64` artifact.
+
+For Apple Silicon builds, see [Building VRKA for macOS](BUILD_MACOS.md).

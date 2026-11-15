@@ -94,6 +94,8 @@ class EngineHost:
         # Status first (creates the model row), then identity (populates url/mode).
         self.ui_queue.put(("task_status", task.id, task.status))
         self.ui_queue.put(("task_created", task.id, task.url, task.mode))
+        if task.title:
+            self.ui_queue.put(("task_title", task.id, task.title))
 
     # ------------------------------------------------------------------
     # Stage 4: restored-task presentation snapshots

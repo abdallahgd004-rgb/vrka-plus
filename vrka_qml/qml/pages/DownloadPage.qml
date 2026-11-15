@@ -11,12 +11,30 @@ ScrollView {
     objectName: "downloadScroll"
     clip: true
     contentWidth: availableWidth
+    contentHeight: mainLayout.implicitHeight + 32
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
     property string errorText: ""
     property string infoText: ""
     property string pendingUrl: ""
     property var pendingOptions: ({})
+    property string playlistUrl: ""
+    property string playlistTitle: ""
+    property int selectedPlaylistCount: 0
+
+    readonly property string mediaUrl: urlInputInner.text.trim()
+    readonly property bool playlistLink: /[?&]list=/.test(mediaUrl)
+        && !(/[?&]v=/.test(mediaUrl)
+            || /^(https?:\/\/)(?:www\.)?youtu\.be\/[^?&#/]+/i.test(mediaUrl)
+            || /^(https?:\/\/)(?:[^./]+\.)?youtube\.com\/(?:shorts|live|embed)\/(?!videoseries(?:[?&#/]|$))[^?&#/]+/i.test(mediaUrl))
+
+    ListModel {
+        id: clipModel
+        ListElement { startTime: ""; endTime: "" }
+    }
+
+    ListModel { id: playlistModel; objectName: "playlistSelectionModel" }
+
 
     // Viewport-aware layout tokens matching SettingsPage architecture
     readonly property bool isWide: downloadScroll.availableWidth >= 1020
@@ -49,11 +67,6 @@ ScrollView {
             "force_ipv4": Settings.forceIpv4,
             "custom_headers": customHeadersInput.text.trim(),
             "is_playlist": playlistCheck.checked,
-            "playlist_start": parseInt(playlistStartField.text.trim()) || 1,
-            "playlist_end": parseInt(playlistEndField.text.trim()) || 0,
-            "trim_enabled": trimCheck.checked,
-            "start_time": trimCheck.checked ? trimStartField.text.trim() : "",
-            "end_time": trimCheck.checked ? trimEndField.text.trim() : "",
             "cookie_source": Settings.cookieMode,
             "cookie_profile": Settings.cookieProfile,
             "output_template": Settings.outputTemplate,
@@ -61,7 +74,25 @@ ScrollView {
             "use_custom_command": Settings.useCustomCommand,
             "custom_command": Settings.customCommand
         };
+        if (clipCheck.checked) {
+            var ranges = [];
+            for (var i = 0; i < clipModel.count; i++) {
+                var clip = clipModel.get(i);
+                ranges.push({"start": clip.startTime, "end": clip.endTime});
+            }
+            opts.clip_ranges = ranges;
+        }
         return opts;
+    }
+
+    function submitOptions(rawUrl, opts) {
+        if (Settings.destinationMode === "ask_every_time") {
+            downloadScroll.pendingUrl = rawUrl;
+            downloadScroll.pendingOptions = opts;
+            askFolderDialog.open();
+            return;
+        }
+        Controller.submitDownload(rawUrl, opts);
     }
 
     function submit() {
@@ -73,15 +104,230 @@ ScrollView {
         }
         downloadScroll.errorText = "";
         downloadScroll.infoText = "";
+        var opts = downloadScroll.currentOptions("");
+        if (Controller.playlistLoading) return;
+        if (playlistCheck.checked || downloadScroll.playlistLink) {
+            playlistCheck.checked = true;
+            opts.is_playlist = true;
+            downloadScroll.infoText = "Loading playlist videos...";
+            Controller.loadPlaylist(rawUrl, opts);
+        } else {
+            downloadScroll.submitOptions(rawUrl, opts);
+        }
+    }
 
-        if (Settings.destinationMode === "ask_every_time") {
-            downloadScroll.pendingUrl = rawUrl;
-            downloadScroll.pendingOptions = downloadScroll.currentOptions("");
-            askFolderDialog.open();
-            return;
+    Dialog {
+        id: playlistDialog
+        objectName: "playlistSelectionDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(700, parent.width - 40)
+        height: Math.min(650, parent.height - 40)
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        title: downloadScroll.playlistTitle
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            color: Theme.card
+            radius: Theme.cardRadius
+            border.color: Theme.borderStrong
         }
 
-        Controller.submitDownload(rawUrl, downloadScroll.currentOptions(""));
+        contentItem: ColumnLayout {
+            spacing: 10
+            VCheckBox {
+                id: selectAll
+                objectName: "playlistSelectAll"
+                text: "Select all"
+                checked: playlistModel.count > 0 && downloadScroll.selectedPlaylistCount === playlistModel.count
+                onClicked: {
+                    for (var i = 0; i < playlistModel.count; i++)
+                        playlistModel.setProperty(i, "selected", checked);
+                    downloadScroll.selectedPlaylistCount = checked ? playlistModel.count : 0;
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                VTextField {
+                    id: playlistSearch
+                    objectName: "playlistSearch"
+                    Layout.fillWidth: true
+                    placeholderText: "Search videos by name"
+                }
+                VTextField {
+                    id: rangeStart
+                    objectName: "playlistRangeStart"
+                    Layout.preferredWidth: 70
+                    placeholderText: "From"
+                    validator: IntValidator { bottom: 1; top: 1000000 }
+                }
+                VTextField {
+                    id: rangeEnd
+                    objectName: "playlistRangeEnd"
+                    Layout.preferredWidth: 70
+                    placeholderText: "To"
+                    validator: IntValidator { bottom: 1; top: 1000000 }
+                }
+                VSecondaryButton {
+                    objectName: "playlistApplyRange"
+                    text: "Select range"
+                    enabled: rangeStart.acceptableInput && rangeEnd.acceptableInput && Number(rangeEnd.text) >= Number(rangeStart.text)
+                    onClicked: {
+                        var count = 0;
+                        for (var i = 0; i < playlistModel.count; i++) {
+                            var n = playlistModel.get(i).videoIndex;
+                            var chosen = n >= Number(rangeStart.text) && n <= Number(rangeEnd.text);
+                            playlistModel.setProperty(i, "selected", chosen);
+                            if (chosen) count++;
+                        }
+                        downloadScroll.selectedPlaylistCount = count;
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                VComboBox {
+                    id: playlistMode
+                    objectName: "playlistMode"
+                    Layout.preferredWidth: 100
+                    model: ["Video", "Audio"]
+                }
+                VComboBox {
+                    id: playlistQuality
+                    objectName: "playlistQuality"
+                    Layout.fillWidth: true
+                    model: playlistMode.currentIndex === 0 ? ["Best Available", "8K (4320p)", "4K (2160p)", "1440p (2K)", "1080p (Full HD)", "720p (HD)", "480p (SD)", "360p"] : ["best", "mp3", "m4a", "flac", "opus", "wav", "aac"]
+                }
+                VComboBox {
+                    id: playlistVideoFormat
+                    objectName: "playlistVideoFormat"
+                    visible: playlistMode.currentIndex === 0
+                    Layout.preferredWidth: 90
+                    model: ["mp4", "mkv"]
+                }
+                VCheckBox {
+                    id: playlistSkipDownloaded
+                    objectName: "playlistSkipDownloaded"
+                    text: "Skip downloaded"
+                    checked: true
+                }
+            }
+            Label {
+                text: downloadScroll.selectedPlaylistCount + " of " + playlistModel.count + " videos selected"
+                color: Theme.textDim
+                font.family: Theme.fontFamily
+            }
+            ListView {
+                id: playlistList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: playlistModel
+                spacing: 0
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                delegate: Item {
+                    id: playlistRow
+                    required property int index
+                    required property int videoIndex
+                    required property string videoTitle
+                    required property string videoThumbnail
+                    required property bool selected
+                    width: playlistList.width
+                    visible: playlistSearch.text.trim() === "" || videoTitle.toLocaleLowerCase().indexOf(playlistSearch.text.trim().toLocaleLowerCase()) !== -1
+                    height: visible ? 76 : 0
+
+                    VCheckBox {
+                        id: videoCheck
+                        objectName: "playlistVideo_" + playlistRow.videoIndex
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 24
+                        checked: playlistRow.selected
+                        onClicked: {
+                            playlistModel.setProperty(playlistRow.index, "selected", checked);
+                            downloadScroll.selectedPlaylistCount += checked ? 1 : -1;
+                        }
+                    }
+                    Rectangle {
+                        id: thumbnailBox
+                        anchors.left: videoCheck.right
+                        anchors.leftMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 112
+                        height: 63
+                        radius: 5
+                        color: Theme.cardAlt
+                        clip: true
+                        Image {
+                            id: thumbnail
+                            objectName: "playlistThumbnail_" + playlistRow.videoIndex
+                            anchors.fill: parent
+                            source: playlistRow.videoThumbnail
+                            asynchronous: true
+                            fillMode: Image.PreserveAspectCrop
+                            sourceSize.width: 224
+                            sourceSize.height: 126
+                        }
+                        Label {
+                            anchors.centerIn: parent
+                            visible: thumbnail.status !== Image.Ready
+                            text: "▶"
+                            color: Theme.textDim
+                        }
+                    }
+                    Label {
+                        anchors.left: thumbnailBox.right
+                        anchors.leftMargin: 12
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: playlistRow.videoIndex + ". " + playlistRow.videoTitle
+                        color: Theme.text
+                        font.family: Theme.fontFamily
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                    }
+                    MouseArea {
+                        anchors.left: thumbnailBox.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        onClicked: videoCheck.click()
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                VSecondaryButton {
+                    text: "Cancel"
+                    onClicked: playlistDialog.close()
+                }
+                VPrimaryButton {
+                    text: "Add selected to queue"
+                    enabled: downloadScroll.selectedPlaylistCount > 0
+                    onClicked: {
+                        var indices = [];
+                        for (var i = 0; i < playlistModel.count; i++) {
+                            var entry = playlistModel.get(i);
+                            if (entry.selected) indices.push(entry.videoIndex);
+                        }
+                        var opts = downloadScroll.currentOptions("");
+                        opts.is_playlist = true;
+                        opts.playlist_items = indices;
+                        opts.individual_playlist_tasks = true;
+                        opts.mode = playlistMode.currentIndex === 0 ? "video" : "audio";
+                        if (opts.mode === "video") { opts.quality = playlistQuality.currentText; opts.video_format = playlistVideoFormat.currentText; }
+                        else opts.audio_format = playlistQuality.currentText;
+                        opts.use_archive = playlistSkipDownloaded.checked;
+                        playlistDialog.close();
+                        downloadScroll.submitOptions(downloadScroll.playlistUrl, opts);
+                    }
+                }
+            }
+        }
     }
 
     FolderDialog {
@@ -89,7 +335,7 @@ ScrollView {
         title: "Select Download Folder"
         currentFolder: (typeof Settings !== "undefined" && Settings && Settings.outputFolder) ? ("file:///" + Settings.outputFolder.replace(/\\/g, "/")) : ""
         onAccepted: {
-            var selectedPath = selectedFolder.toString().replace("file:///", "").replace(/\//g, "\\");
+            var selectedPath = Controller.localPath(selectedFolder);
             if (Settings) {
                 Settings.outputFolder = selectedPath;
                 Settings.save();
@@ -102,9 +348,10 @@ ScrollView {
         title: "Choose Destination For This Download"
         currentFolder: (typeof Settings !== "undefined" && Settings && Settings.outputFolder) ? ("file:///" + Settings.outputFolder.replace(/\\/g, "/")) : ""
         onAccepted: {
-            var selectedPath = selectedFolder.toString().replace("file:///", "").replace(/\//g, "\\");
+            var selectedPath = Controller.localPath(selectedFolder);
             if (downloadScroll.pendingUrl) {
-                var opts = downloadScroll.currentOptions(selectedPath);
+                var opts = downloadScroll.pendingOptions;
+                opts.output_folder = selectedPath;
                 Controller.submitDownload(downloadScroll.pendingUrl, opts);
                 downloadScroll.pendingUrl = "";
                 downloadScroll.pendingOptions = ({});
@@ -119,7 +366,31 @@ ScrollView {
 
     Connections {
         target: Controller
+        function onPlaylistLoaded(url, title, rows) {
+            downloadScroll.infoText = "";
+            if (url !== urlInputInner.text.trim()) return;
+            downloadScroll.playlistUrl = url;
+            downloadScroll.playlistTitle = title;
+            playlistSearch.text = "";
+            rangeStart.text = "";
+            rangeEnd.text = "";
+            playlistMode.currentIndex = modeSegment.selectedIndex;
+            playlistQuality.currentIndex = playlistMode.currentIndex === 0 ? qualityCombo.currentIndex : audioFormatCombo.currentIndex;
+            playlistModel.clear();
+            for (var i = 0; i < rows.length; i++)
+                playlistModel.append({"videoIndex": rows[i].index, "videoTitle": rows[i].title, "videoThumbnail": rows[i].thumbnail || "", "selected": true});
+            downloadScroll.selectedPlaylistCount = playlistModel.count;
+            playlistDialog.open();
+        }
+        function onPlaylistLoadFailed(message) {
+            downloadScroll.infoText = "";
+            downloadScroll.errorText = message;
+        }
         function onSubmissionAccepted(taskId, url) {
+            playlistCheck.checked = false;
+            clipCheck.checked = false;
+            clipModel.clear();
+            clipModel.append({"startTime": "", "endTime": ""});
             urlInputInner.text = "";
             downloadScroll.errorText = "";
             downloadScroll.infoText = "";
@@ -137,7 +408,7 @@ ScrollView {
 
     Item {
         width: downloadScroll.availableWidth
-        implicitHeight: Math.max(mainLayout.implicitHeight + (downloadScroll.height > mainLayout.implicitHeight ? 0 : 32), downloadScroll.height)
+        height: downloadScroll.contentHeight
 
         ColumnLayout {
             id: mainLayout
@@ -308,6 +579,7 @@ ScrollView {
 
                                     TextInput {
                                         id: urlInputInner
+                                        objectName: "mediaUrlInput"
                                         Layout.fillWidth: true
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.bodySize
@@ -340,6 +612,87 @@ ScrollView {
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        VCheckBox {
+                            id: playlistCheck
+                            text: "Choose videos from playlist"
+                            checked: false
+                        }
+
+                        VCheckBox {
+                            id: clipCheck
+                            objectName: "downloadClips"
+                            text: "Download selected time ranges"
+                            visible: !playlistCheck.checked && !downloadScroll.playlistLink
+                            enabled: visible && !Settings.useCustomCommand
+                            onEnabledChanged: if (!enabled) checked = false
+                        }
+
+                        ColumnLayout {
+                            visible: clipCheck.checked
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                color: Theme.textDim
+                                font.family: Theme.fontFamily
+                                text: "Enter start and end times as HH:MM:SS, MM:SS, or seconds. Each range saves as a separate file."
+                            }
+
+                            Repeater {
+                                model: clipModel
+                                delegate: RowLayout {
+                                    id: clipRow
+                                    required property int index
+                                    required property string startTime
+                                    required property string endTime
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    VTextField {
+                                        objectName: "clipStart_" + clipRow.index
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        placeholderText: "Start (e.g. 1:25:00)"
+                                        Accessible.name: "Start time for clip " + (clipRow.index + 1)
+                                        text: clipRow.startTime
+                                        onTextEdited: clipModel.setProperty(clipRow.index, "startTime", text)
+                                    }
+                                    VTextField {
+                                        objectName: "clipEnd_" + clipRow.index
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        placeholderText: "End (e.g. 1:28:00)"
+                                        Accessible.name: "End time for clip " + (clipRow.index + 1)
+                                        text: clipRow.endTime
+                                        onTextEdited: clipModel.setProperty(clipRow.index, "endTime", text)
+                                    }
+                                    VSecondaryButton {
+                                        text: "Remove"
+                                        Accessible.name: "Remove clip " + (clipRow.index + 1)
+                                        visible: clipModel.count > 1
+                                        onClicked: clipModel.remove(clipRow.index)
+                                    }
+                                }
+                            }
+
+                            VSecondaryButton {
+                                objectName: "addClipRange"
+                                text: "+ Add another range"
+                                onClicked: clipModel.append({"startTime": "", "endTime": ""})
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: subsCheck.checked || advSubsCheck.checked || advSponsorblockCheck.checked
+                                wrapMode: Text.WordWrap
+                                color: Theme.textDim
+                                font.family: Theme.fontFamily
+                                text: "Subtitles and SponsorBlock are unavailable for clips."
                             }
                         }
 
@@ -649,7 +1002,7 @@ ScrollView {
                                 }
 
                                 Label {
-                                    text: "Quality ranking, subtitles, metadata, playlist scope, trimming, and network headers"
+                                    text: "Quality ranking, subtitles, metadata, playlist scope, and network headers"
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.microSize
                                     color: Theme.textDim
@@ -850,131 +1203,6 @@ ScrollView {
                             color: Theme.border
                         }
 
-                        // --- SECTION D: PLAYLIST SCOPE & TIME TRIMMING ---
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            Label {
-                                text: "PLAYLIST SCOPE & TIME TRIMMING"
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.microSize
-                                font.bold: true
-                                color: Theme.accentHover
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 18
-
-                                VCheckBox {
-                                    id: playlistCheck
-                                    text: "Download entire playlist"
-                                    checked: false
-                                }
-
-                                VCheckBox {
-                                    id: trimCheck
-                                    text: "Enable trim range"
-                                    checked: false
-                                }
-                            }
-
-                            RowLayout {
-                                visible: playlistCheck.checked
-                                Layout.fillWidth: true
-                                spacing: 14
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 0
-                                    spacing: 4
-                                    Label {
-                                        text: "START INDEX"
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.microSize
-                                        font.bold: true
-                                        color: Theme.textDim
-                                    }
-                                    VTextField {
-                                        id: playlistStartField
-                                        Layout.fillWidth: true
-                                        text: "1"
-                                        placeholderText: "1"
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 0
-                                    spacing: 4
-                                    Label {
-                                        text: "END INDEX"
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.microSize
-                                        font.bold: true
-                                        color: Theme.textDim
-                                    }
-                                    VTextField {
-                                        id: playlistEndField
-                                        Layout.fillWidth: true
-                                        text: "last"
-                                        placeholderText: "last"
-                                    }
-                                }
-                            }
-
-                            RowLayout {
-                                visible: trimCheck.checked
-                                Layout.fillWidth: true
-                                spacing: 14
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 0
-                                    spacing: 4
-                                    Label {
-                                        text: "START TIME (HH:MM:SS)"
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.microSize
-                                        font.bold: true
-                                        color: Theme.textDim
-                                    }
-                                    VTextField {
-                                        id: trimStartField
-                                        Layout.fillWidth: true
-                                        text: "00:00:00"
-                                        placeholderText: "00:00:00"
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 0
-                                    spacing: 4
-                                    Label {
-                                        text: "END TIME (HH:MM:SS)"
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.microSize
-                                        font.bold: true
-                                        color: Theme.textDim
-                                    }
-                                    VTextField {
-                                        id: trimEndField
-                                        Layout.fillWidth: true
-                                        text: "00:00:00"
-                                        placeholderText: "00:00:00"
-                                    }
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: Theme.hairline
-                            color: Theme.border
-                        }
-
                         // --- SECTION E: NETWORK DIRECTIVES & CUSTOM HEADERS ---
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -1092,16 +1320,13 @@ ScrollView {
 
                 VPrimaryButton {
                     anchors.fill: parent
-                    text: "Add to Queue"
+                    text: clipCheck.checked ? "Add clips to queue" : "Add to Queue"
                     iconName: "download"
                     onClicked: downloadScroll.submit()
                 }
             }
         } // Close GridLayout
 
-        Item {
-            Layout.preferredHeight: (downloadScroll.height <= mainLayout.implicitHeight + 20) ? 16 : 0
-        }
         }
     }
 }

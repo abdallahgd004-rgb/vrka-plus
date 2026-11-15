@@ -43,6 +43,7 @@ Type: files; Name: "{autoprograms}\Seal Desktop\Seal Desktop.lnk"
 Source: "VRKA-portable\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "VRKA-portable\ffmpeg_bin\*"; DestDir: "{app}\ffmpeg_bin"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

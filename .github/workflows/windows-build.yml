@@ -1,0 +1,53 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main, 'windows/*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+          cache: pip
+
+      - name: Ensure Inno Setup is installed
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and
+              !(Test-Path "$env:ProgramFiles\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --version=6.6.1 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build and smoke-test the portable app and installer
+        shell: pwsh
+        run: .\build_windows.ps1
+
+      - name: Verify packaged yt-dlp can write to a redirected pipe
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath "dist\VRKA.exe" -ArgumentList "__ytdlp_cli__", "--version", "--ffmpeg-location", "." -RedirectStandardOutput "dist\ytdlp-version.txt" -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or (Get-Content "dist\ytdlp-version.txt" -Raw) -notmatch '\d{4}\.\d{1,2}\.\d{1,2}') {
+            throw "The packaged yt-dlp helper did not return a version."
+          }
+
+      - name: Upload Windows packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: VRKA-Windows-x64
+          if-no-files-found: error
+          path: |
+            dist/VRKA-Windows-x64-Portable.zip
+            releases/VRKA-4.5.3-Build-021/VRKA-4.5.3-Build-021-Setup.exe

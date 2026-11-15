@@ -41,6 +41,7 @@ class CandidateLifecycle(str, Enum):
 
 class DownloadState(str, Enum):
     QUEUED = "queued"
+    PAUSED = "paused"
     DIRECT_ATTEMPT = "direct_attempt"
     DIRECT_FAILED_ELIGIBLE_FOR_FALLBACK = "direct_failed_eligible_for_fallback"
     BROWSER_STARTING = "browser_starting"
@@ -68,7 +69,8 @@ TERMINAL_STATES = {
 
 
 _TRANSITIONS: dict[DownloadState, frozenset[DownloadState]] = {
-    DownloadState.QUEUED: frozenset({DownloadState.DIRECT_ATTEMPT, DownloadState.CANCELLED}),
+    DownloadState.QUEUED: frozenset({DownloadState.DIRECT_ATTEMPT, DownloadState.CANCELLED, DownloadState.PAUSED}),
+    DownloadState.PAUSED: frozenset({DownloadState.QUEUED, DownloadState.CANCELLED}),
     DownloadState.DIRECT_ATTEMPT: frozenset({
         DownloadState.DIRECT_FAILED_ELIGIBLE_FOR_FALLBACK,
         DownloadState.DOWNLOAD_RUNNING,
@@ -167,7 +169,7 @@ _TRANSITIONS: dict[DownloadState, frozenset[DownloadState]] = {
 # terminal edges uniform prevents executor exceptions from stranding the FIFO worker.
 _TRANSITIONS = {
     state: (
-        targets | frozenset({DownloadState.FAILED, DownloadState.CANCELLED})
+        targets | frozenset({DownloadState.FAILED, DownloadState.CANCELLED, DownloadState.PAUSED})
         if state not in TERMINAL_STATES else targets
     )
     for state, targets in _TRANSITIONS.items()

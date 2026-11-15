@@ -16,14 +16,35 @@ ApplicationWindow {
         Theme.mode = dark ? "dark" : "light"
     }
 
-    width: 1240
-    height: 820
-    minimumWidth: 1020
-    minimumHeight: 700
+    readonly property bool macOS: Qt.platform.os === "osx"
+    width: macOS ? Math.min(1240, Screen.desktopAvailableWidth - 40) : 1240
+    height: macOS ? Math.min(820, Screen.desktopAvailableHeight - 70) : 820
+    minimumWidth: macOS ? 900 : 1020
+    minimumHeight: macOS ? 600 : 700
     visible: true
     title: "VRKA"
     color: (shell.visibility === Window.Maximized || shell.width >= 1900) ? Theme.bg : "transparent"
-    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinMaxButtonsHint
+    flags: Qt.Window | Qt.WindowMinMaxButtonsHint | (macOS ? Qt.WindowTitleHint | Qt.WindowCloseButtonHint : Qt.FramelessWindowHint)
+
+    Popup {
+        id: finishedPopup
+        parent: Overlay.overlay
+        x: parent.width - width - 24
+        y: parent.height - height - 24
+        width: 330
+        padding: 14
+        property string outputPath: ""
+        background: Rectangle { color: Theme.card; radius: 10; border.color: Theme.borderStrong }
+        contentItem: RowLayout {
+            Label { text: "Queue finished"; color: Theme.text; Layout.fillWidth: true }
+            VSecondaryButton { text: "Open folder"; onClicked: { QueueController.openFolder(finishedPopup.outputPath); finishedPopup.close(); } }
+            VSecondaryButton { text: "×"; onClicked: finishedPopup.close() }
+        }
+    }
+    Connections {
+        target: QueueController
+        function onDownloadsFinished(path) { finishedPopup.outputPath = path; finishedPopup.open(); }
+    }
 
     // Outer Container for Application Shell
     Rectangle {
@@ -38,6 +59,7 @@ ApplicationWindow {
         // Top Integrated Custom Windows Title Bar
         VTitleBar {
             id: customTitleBar
+            visible: !shell.macOS
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -50,7 +72,7 @@ ApplicationWindow {
             id: shellBody
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: customTitleBar.bottom
+            anchors.top: shell.macOS ? parent.top : customTitleBar.bottom
             anchors.bottom: parent.bottom
 
             // Left Navigation Sidebar (Floating Neutral Island)
@@ -446,6 +468,7 @@ ApplicationWindow {
 
     // Native Window Edge & Corner Resize Handles
     MouseArea {
+        enabled: !shell.macOS
         visible: shell.visibility !== Window.Maximized
         anchors.left: parent.left
         anchors.top: parent.top
@@ -457,6 +480,7 @@ ApplicationWindow {
     }
 
     MouseArea {
+        enabled: !shell.macOS
         visible: shell.visibility !== Window.Maximized
         anchors.right: parent.right
         anchors.top: parent.top
@@ -468,6 +492,7 @@ ApplicationWindow {
     }
 
     MouseArea {
+        enabled: !shell.macOS
         visible: shell.visibility !== Window.Maximized
         anchors.left: parent.left
         anchors.right: parent.right
@@ -479,6 +504,7 @@ ApplicationWindow {
     }
 
     MouseArea {
+        enabled: !shell.macOS
         visible: shell.visibility !== Window.Maximized
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -490,6 +516,7 @@ ApplicationWindow {
     }
 
     MouseArea {
+        enabled: !shell.macOS
         visible: shell.visibility !== Window.Maximized
         anchors.left: parent.left
         anchors.bottom: parent.bottom

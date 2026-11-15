@@ -27,7 +27,7 @@ Rectangle {
         return Math.min(1.0, root.progress / 100.0);
     }
 
-    implicitHeight: 84
+    implicitHeight: root.status === "error" && root.error !== "" ? 108 : 84
     height: implicitHeight
 
     radius: Theme.cardRadius
@@ -119,9 +119,35 @@ Rectangle {
                     }
                 }
 
+                VSecondaryButton {
+                    visible: root.status === "queued"
+                    text: "↑"
+                    Layout.preferredHeight: 26
+                    onClicked: QueueController.moveTask(root.taskId, -1)
+                }
+                VSecondaryButton {
+                    visible: root.status === "queued"
+                    text: "↓"
+                    Layout.preferredHeight: 26
+                    onClicked: QueueController.moveTask(root.taskId, 1)
+                }
                 // Action Buttons
                 VSecondaryButton {
                     visible: root.status === "downloading" || root.status === "queued"
+                    text: "Pause"
+                    Layout.preferredHeight: 26
+                    onClicked: QueueController.pauseTask(root.taskId)
+                }
+
+                VSecondaryButton {
+                    visible: root.status === "paused"
+                    text: "Resume"
+                    Layout.preferredHeight: 26
+                    onClicked: QueueController.resumeTask(root.taskId)
+                }
+
+                VSecondaryButton {
+                    visible: root.status === "downloading" || root.status === "queued" || root.status === "paused"
                     text: "Cancel"
                     Layout.preferredHeight: 26
                     onClicked: QueueController.cancelTask(root.taskId)
@@ -142,6 +168,17 @@ Rectangle {
                 }
             }
 
+            Label {
+                visible: root.status === "error" && root.error !== ""
+                text: root.error
+                color: Theme.error
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                ToolTip.visible: errorHover.containsMouse
+                ToolTip.text: root.error
+                MouseArea { id: errorHover; anchors.fill: parent; hoverEnabled: true }
+            }
+
             // Progress Bar (Spans full available content width)
             Rectangle {
                 id: progressTrack
@@ -149,7 +186,7 @@ Rectangle {
                 Layout.preferredHeight: 4
                 radius: 2
                 color: Theme.surfaceElevated
-                visible: root.status === "downloading" || root.status === "completed"
+                visible: root.status === "downloading" || root.status === "paused" || root.status === "completed"
 
                 Rectangle {
                     id: progressBar
@@ -200,8 +237,10 @@ Rectangle {
                 }
 
                 Label {
-                    visible: root.status === "downloading" || root.status === "completed"
-                    text: root.status === "completed" ? "100%" : (Math.round(root.normalizedProgress * 100.0) + "%")
+                    visible: root.status === "downloading" || root.status === "paused" || root.status === "completed"
+                    text: root.status === "completed" ? "100%"
+                          : root.stage === "Preparing clip" && root.normalizedProgress === 0 ? "…"
+                          : Math.round(root.normalizedProgress * 100.0) + "%"
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.microSize
                     font.bold: true

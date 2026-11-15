@@ -127,7 +127,7 @@ class TaskRecord:
 
     @property
     def active(self) -> bool:
-        return self.state != DownloadState.QUEUED and not self.terminal
+        return self.state not in {DownloadState.QUEUED, DownloadState.PAUSED} and not self.terminal
 
     def transition(self, target: DownloadState, *, now: float | None = None) -> int:
         sequence = self.machine.transition(target)

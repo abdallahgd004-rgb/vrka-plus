@@ -1,7 +1,8 @@
 """Unit tests for Settings preferences, Android 4.5.2 parity features, and session clearing."""
 
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+from vrka_downloader import APP_DISPLAY_VERSION
 from vrka_qml.settings_state import SettingsState
 from vrka_qml.operational_controller import OperationalController
 
@@ -39,7 +40,8 @@ class SettingsAndParityTests(unittest.TestCase):
         settings = SettingsState(self.mock_host)
         op_ctrl = OperationalController(self.mock_host, self.mock_bridge, settings)
 
-        result_msg = op_ctrl.clearBrowserSessionData()
+        with patch("vrka_downloader.IS_MACOS", False):
+            result_msg = op_ctrl.clearBrowserSessionData()
         self.assertIn("purged successfully", result_msg)
         self.assertEqual(op_ctrl.browserState, "idle")
 
@@ -54,7 +56,7 @@ class SettingsAndParityTests(unittest.TestCase):
         op_ctrl = OperationalController(self.mock_host, self.mock_bridge, settings)
         diagnostics = op_ctrl.exportSanitizedDiagnostics()
 
-        self.assertIn("VRKA 4.5.3 OPERATIONAL DIAGNOSTICS", diagnostics)
+        self.assertIn(f"VRKA {APP_DISPLAY_VERSION} OPERATIONAL DIAGNOSTICS", diagnostics)
         self.assertNotIn("SECRET_VAL_123", diagnostics)
         self.assertIn("[REDACTED]", diagnostics)
 

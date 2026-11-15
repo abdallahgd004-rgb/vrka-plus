@@ -150,11 +150,67 @@ class TaskScheduler:
             self.events.emit(terminal_event)
         return True
 
+    def pause(self, task_id: str) -> bool:
+        with self._condition:
+            record = self._by_id.get(task_id)
+            if record is None or record.terminal or record.state == DownloadState.PAUSED:
+                return False
+            record.transition(DownloadState.PAUSED)
+            self.store.save(self._records)
+            active = self._active_id == task_id
+            if active:
+                self._cancel_events[task_id].set()
+            else:
+                self._pending = deque(tid for tid in self._pending if tid != task_id)
+            self._condition.notify_all()
+        if active:
+            self.ownership.cancel(task_id)
+        else:
+            self.events.emit(self._state_event(record, "Paused"))
+        return True
+
+    def resume(self, task_id: str) -> bool:
+        with self._condition:
+            record = self._by_id.get(task_id)
+            if record is None or record.state != DownloadState.PAUSED or self._active_id == task_id:
+                return False
+            record.transition(DownloadState.QUEUED)
+            record.error = ""
+            self.store.save(self._records)
+            self._pending = deque(r.task_id for r in self._records if r.state == DownloadState.QUEUED and not r.cancellation_requested and r.task_id != self._active_id)
+            self._condition.notify_all()
+        self.events.emit(self._state_event(record, "Queued"))
+        return True
+
+    def move_queued(self, task_id: str, direction: int) -> str:
+        """Move a waiting task past the adjacent waiting task, preserving it on disk."""
+        with self._condition:
+            record = self._by_id.get(task_id)
+            if record is None or record.state != DownloadState.QUEUED or direction not in (-1, 1):
+                return ""
+            index = self._records.index(record)
+            other_index = index + direction
+            while 0 <= other_index < len(self._records):
+                other = self._records[other_index]
+                if other.state == DownloadState.QUEUED and other.task_id != self._active_id:
+                    break
+                other_index += direction
+            else:
+                return ""
+            updated = list(self._records)
+            updated.pop(index)
+            updated.insert(other_index, record)
+            self.store.save(updated)
+            self._records = updated
+            self._pending = deque(r.task_id for r in updated if r.state == DownloadState.QUEUED and not r.cancellation_requested and r.task_id != self._active_id)
+            self._condition.notify_all()
+            return other.task_id
+
     def retry(self, task_id: str) -> bool:
         """Requeue one terminal logical task without changing its immutable identity."""
         with self._condition:
             record = self._by_id.get(task_id)
-            if record is None or not record.terminal:
+            if record is None or not record.terminal or self._active_id == task_id:
                 return False
             replacement = TaskRecord.pending(record.spec)
             index = self._records.index(record)
@@ -184,7 +240,7 @@ class TaskScheduler:
                 record = self._by_id.get(task_id)
                 if record is None or self._active_id == task_id:
                     continue
-                if not (record.terminal or record.state == DownloadState.QUEUED):
+                if not (record.terminal or record.state in {DownloadState.QUEUED, DownloadState.PAUSED}):
                     continue
                 self._records.remove(record)
                 del self._by_id[task_id]
@@ -203,7 +259,7 @@ class TaskScheduler:
     def transition(self, task_id: str, state: DownloadState, *, message: str = "") -> None:
         with self._condition:
             record = self._required(task_id)
-            if record.cancellation_requested or record.terminal:
+            if record.cancellation_requested or record.terminal or record.state == DownloadState.PAUSED:
                 raise TaskCancelled(task_id)
             record.transition(state)
             self.store.save(self._records)
@@ -215,7 +271,7 @@ class TaskScheduler:
                         speed: str | None = None, eta: str | None = None) -> None:
         with self._condition:
             record = self._required(task_id)
-            if record.cancellation_requested or record.terminal:
+            if record.cancellation_requested or record.terminal or record.state == DownloadState.PAUSED:
                 raise TaskCancelled(task_id)
             record.progress = min(max(float(value), 0.0), 1.0)
             if title is not None:
@@ -242,7 +298,7 @@ class TaskScheduler:
     def is_cancel_requested(self, task_id: str) -> bool:
         with self._lock:
             record = self._by_id.get(task_id)
-            return record is None or record.cancellation_requested
+            return record is None or record.cancellation_requested or record.state == DownloadState.PAUSED
 
     def get(self, task_id: str) -> TaskRecord | None:
         with self._lock:
@@ -285,13 +341,12 @@ class TaskScheduler:
     def shutdown(self, *, timeout: float = 5.0, cancel_active: bool = True) -> bool:
         with self._condition:
             self._accepting = False
-            active_id = self._active_id
-        if cancel_active and active_id:
-            self.cancel(active_id)
-        with self._condition:
             self._stopping = True
+            active_id = self._active_id
             self.store.save(self._records)
             self._condition.notify_all()
+        if cancel_active and active_id:
+            self.pause(active_id)
         if self._started and self._thread is not threading.current_thread():
             self._thread.join(timeout)
         return not self._thread.is_alive() if self._started else True
@@ -320,9 +375,11 @@ class TaskScheduler:
                 self.executor(record, context)
                 self._complete(record.task_id)
             except TaskCancelled:
-                self._confirm_cancelled(record.task_id)
+                if record.state != DownloadState.PAUSED:
+                    self._confirm_cancelled(record.task_id)
             except Exception as exc:
-                self._fail(record.task_id, exc)
+                if record.state != DownloadState.PAUSED:
+                    self._fail(record.task_id, exc)
             finally:
                 self.ownership.finish(record.task_id)
                 with self._condition:
@@ -330,6 +387,9 @@ class TaskScheduler:
                     if self._active_id == record.task_id:
                         self._active_id = None
                     self._condition.notify_all()
+                    paused = record.state == DownloadState.PAUSED
+                if paused:
+                    self.events.emit(self._state_event(record, "Paused"))
 
     def _next_pending_locked(self) -> TaskRecord | None:
         while self._pending:
@@ -343,7 +403,7 @@ class TaskScheduler:
         event: CoreEvent | None = None
         with self._condition:
             record = self._required(task_id)
-            if record.cancellation_requested or record.state == DownloadState.CANCELLED:
+            if record.cancellation_requested or record.state in {DownloadState.CANCELLED, DownloadState.PAUSED}:
                 return
             if not record.terminal:
                 record.progress = 1.0

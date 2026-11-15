@@ -8,6 +8,8 @@ from unittest.mock import MagicMock, patch
 
 from PySide6.QtCore import QCoreApplication
 
+from vrka_downloader import APP_DISPLAY_VERSION
+
 from vrka_qml.app_updater import AppUpdateInfo, check_for_application_update
 from vrka_qml.operational_controller import OperationalController
 from vrka_qml.settings_state import SettingsState
@@ -123,7 +125,7 @@ class AppUpdateInfoInterfaceTests(unittest.TestCase):
             self.assertFalse(op_ctrl.appUpdateBusy)
             self.assertFalse(op_ctrl.appUpdateAvailable)
             self.assertEqual(op_ctrl.appUpdateLatestVersion, "4.5.3")
-            self.assertEqual(op_ctrl.appUpdateStatusText, "VRKA 4.5.3 is up to date (latest v4.5.3).")
+            self.assertEqual(op_ctrl.appUpdateStatusText, f"VRKA {APP_DISPLAY_VERSION} is up to date (latest v4.5.3).")
 
     def test_operational_controller_check_app_update_newer(self):
         """Controller uses info.is_newer to detect newer version v4.5.3 when running 4.5.2."""

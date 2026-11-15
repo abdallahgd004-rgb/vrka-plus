@@ -189,6 +189,7 @@ For more information, see [DISCLAIMER.md](DISCLAIMER.md).
 - [User Guide](docs/USER_GUIDE.md) — Comprehensive guide to downloading, formats, and settings.
 - [Architecture Overview](docs/ARCHITECTURE_OVERVIEW.md) — Overview of the Qt Quick frontend and Python backend design.
 - [Building from Source](docs/BUILD_FROM_SOURCE.md) — In-depth guide for building and packaging VRKA on Windows.
+- [Build for macOS (Apple Silicon)](docs/BUILD_MACOS.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md) — Solutions to common issues and network configuration questions.
 - [FFmpeg Compliance](docs/FFMPEG_COMPLIANCE.md) — Notes on media toolchain integration.
 

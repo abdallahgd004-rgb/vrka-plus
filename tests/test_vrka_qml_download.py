@@ -10,11 +10,13 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication
 
+import vrka_downloader as app
 from vrka_qml.bridge import PresentationBridge
 from vrka_qml.download_controller import DOWNLOAD_OPTION_DEFAULTS, DownloadController
 from vrka_qml.engine_host import EngineHost
@@ -123,6 +125,38 @@ class DownloadValidationTests(ControllerTestBase):
         self.assertTrue(ok)
         self.assertLess(elapsed, 1.0)
         self.assertEqual(threading.active_count(), before)
+
+
+class ClipSubmissionTests(ControllerTestBase):
+    def test_each_range_becomes_a_clip_command_even_at_best_quality(self):
+        self.assertTrue(self.controller.submitDownload("https://example.com/video", {
+            "clip_ranges": [
+                {"start": "1:25:00", "end": "1:28:00"},
+                {"start": "٢:١٠", "end": "135"},
+            ],
+            "use_archive": True,
+            "download_subs": True,
+        }))
+        self.assertEqual([task.options["clip_range"] for task in self.engine.submitted],
+                         [[5100, 5280], [130, 135]])
+        templates = []
+        with patch.object(app, "resolve_ffmpeg_location", return_value="/ffmpeg"):
+            for task in self.engine.submitted:
+                command = app._standard_ytdlp_arguments(task, self.engine.output_folder)
+                start, end = task.options["clip_range"]
+                self.assertEqual(command[command.index("--download-sections") + 1], f"*{start}-{end}")
+                self.assertIn("--no-playlist", command)
+                self.assertNotIn("--download-archive", command)
+                self.assertNotIn("--write-subs", command)
+                templates.append(command[command.index("-o") + 1])
+        self.assertNotEqual(*templates)
+
+    def test_invalid_later_range_queues_nothing(self):
+        self.assertFalse(self.controller.submitDownload("https://example.com/video", {
+            "clip_ranges": [{"start": "00:30", "end": "1:00"}, {"start": "2:00", "end": "1:00"}],
+        }))
+        self.assertIn("Clip 2", self.failures[0][1])
+        self.assertEqual(self.engine.submitted, [])
 
 
 class EngineHostIntegrationTests(unittest.TestCase):

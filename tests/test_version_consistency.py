@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import unittest
+import sys
 try:
     import tomllib
 except ModuleNotFoundError:
@@ -10,6 +11,9 @@ except ModuleNotFoundError:
     except ModuleNotFoundError:
         tomllib = None
 import re
+
+
+EXPECTED_DISPLAY_VERSION = "4.5.3-macos.1" if sys.platform == "darwin" else "4.5.3"
 
 
 class VersionConsistencyTests(unittest.TestCase):
@@ -31,19 +35,19 @@ class VersionConsistencyTests(unittest.TestCase):
 
     def test_app_py_version_constants(self):
         from vrka_qml.app import APP_DISPLAY_VERSION, APP_BUILD
-        self.assertEqual(APP_DISPLAY_VERSION, "4.5.3")
+        self.assertEqual(APP_DISPLAY_VERSION, EXPECTED_DISPLAY_VERSION)
         self.assertEqual(APP_BUILD, "021")
 
     def test_vrka_downloader_version_constants(self):
         import vrka_downloader as vd
-        self.assertEqual(vd.APP_DISPLAY_VERSION, "4.5.3")
+        self.assertEqual(vd.APP_DISPLAY_VERSION, EXPECTED_DISPLAY_VERSION)
         self.assertEqual(vd.APP_BUILD, "021")
         self.assertEqual(vd.APP_VERSION, "4.5.3")
 
     def test_about_version_display_string(self):
         from vrka_qml.app import APP_DISPLAY_VERSION
         about_str = "VRKA v" + APP_DISPLAY_VERSION
-        self.assertEqual(about_str, "VRKA v4.5.3")
+        self.assertEqual(about_str, f"VRKA v{EXPECTED_DISPLAY_VERSION}")
 
     def test_qml_settings_page_no_stale_version_literals(self):
         settings_qml = self.repo_root / "vrka_qml" / "qml" / "pages" / "SettingsPage.qml"

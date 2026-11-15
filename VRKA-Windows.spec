@@ -23,15 +23,14 @@ datas.append((str(project_dir / "assets" / "browser_protection"), "assets/browse
 datas.append((str(project_dir / "third_party" / "media_observer" / "puemos-hls-downloader" / "extension-mv3-chrome-v5.5.0.zip"), "third_party/media_observer/puemos-hls-downloader"))
 datas.append((str(project_dir / "THIRD_PARTY_NOTICES.md"), "."))
 datas.append((str(project_dir / "vrka_qml" / "qml"), "vrka_qml/qml"))
-# FFmpeg/ffprobe binaries are distributed alongside VRKA.exe in ffmpeg_bin/
-# (in both the portable directory and installer payload) to avoid 203MB duplication
-# inside the single-file exe and eliminate TEMP extraction latency.
+# FFmpeg and FFprobe use the application's checksum-verified managed runtime.
 binaries = []
 hiddenimports = []
 
-deno_executable = project_dir / "deno_bin" / "deno.exe"
-if deno_executable.is_file():
-    binaries.append((str(deno_executable), "deno_bin"))
+deno_executable = project_dir / "build" / "windows" / "deno.exe"
+if not deno_executable.is_file():
+    raise FileNotFoundError("Run build_windows.ps1 to provision the pinned Deno executable.")
+binaries.append((str(deno_executable), "deno_bin"))
 
 # QML build excludes unneeded GUI toolkits at startup (~13 MB saved).
 # Keep only networking/browser/crypto deps needed for download and release verification.
@@ -41,7 +40,10 @@ for package_name in ("curl_cffi", "yt_dlp_ejs", "webview", "pgpy", "cryptography
     binaries += package_binaries
     hiddenimports += package_hiddenimports
 # yt_dlp is now lazy in vrka_downloader (import inside _ensure_yt_dlp) — ensure PyInstaller still bundles it.
-hiddenimports += ["yt_dlp", "yt_dlp.extractor", "yt_dlp.version"]
+hiddenimports += [
+    "yt_dlp", "yt_dlp.extractor", "yt_dlp.version",
+    "PySide6.QtQuick", "PySide6.QtQuickControls2",
+]
 
 # PySide6 / Qt is handled by PyInstaller's standard hook (rth_pyside6) via
 # import tracing from vrka_qml_app -> vrka_qml.app (QtCore/QtGui/QtQml/QtWidgets).

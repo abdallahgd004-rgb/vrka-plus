@@ -12,10 +12,12 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, QUrl
-from PySide6.QtGui import QFontDatabase, QIcon
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QFontDatabase, QIcon
+from PySide6.QtWidgets import QApplication, QMenuBar, QMessageBox, QSystemTrayIcon
 from PySide6.QtQml import QQmlApplicationEngine
+
+import vrka_downloader as backend
 
 from .bridge import PresentationBridge
 from .download_controller import DownloadController
@@ -25,7 +27,7 @@ from .queue_controller import QueueController
 from .settings_state import SettingsState
 
 # Authoritative VRKA 4.5.3 application identity
-APP_DISPLAY_VERSION = "4.5.3"
+APP_DISPLAY_VERSION = backend.APP_DISPLAY_VERSION
 APP_BUILD = "021"
 
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -87,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     smoke = "--smoke" in argv
 
-    log_path = Path.home() / ".vrka" / "runtime.log"
+    log_path = backend.LOG_DIR / "runtime.log"
     os.makedirs(log_path.parent, exist_ok=True)
     if sys.stdout is None:
         try:
@@ -127,8 +129,13 @@ def main(argv: list[str] | None = None) -> int:
     # controller, and the queue/history action controller. One shared queue
     # feeds the bridge; the engine host produces into it directly
     # application does.
+    backend.configure_bundled_runtime_path()
+    if not smoke:
+        backend.migrate_macos_data()
     shared_queue = queue.Queue()
     engine_host = EngineHost(shared_queue)
+    if backend.IS_MACOS:
+        engine_host.output_folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
     bridge = PresentationBridge(shared_queue)
     settings = SettingsState(engine_host)
     # Load persisted settings before any QML binding evaluates.
@@ -138,6 +145,30 @@ def main(argv: list[str] | None = None) -> int:
     engine_host._queue_controller = queue_ctrl
     operational = OperationalController(engine_host, bridge, settings)
 
+    # Notify once when the whole current queue has finished, not once per playlist item.
+    last_download_path = {"value": ""}
+    notification_timer = QTimer(app)
+    notification_timer.setSingleShot(True)
+    notification_timer.setInterval(1500)
+    tray = None
+    if QSystemTrayIcon.isSystemTrayAvailable():
+        tray = QSystemTrayIcon(QIcon(str(PROJECT_ROOT / "assets" / "branding" / "vrka-wolf-256.png")), app)
+        tray.setToolTip("VRKA")
+        tray.messageClicked.connect(lambda: queue_ctrl.openFolder(last_download_path["value"]))
+        tray.show()
+    def announce_finished():
+        records = engine_host._core_adapter.scheduler.records()
+        if not records or any(not record.terminal for record in records):
+            return
+        queue_ctrl.downloadsFinished.emit(last_download_path["value"])
+        if tray is not None:
+            tray.showMessage("VRKA", "Queue finished. Check the app for any errors. Click to open the folder.", QSystemTrayIcon.MessageIcon.Information, 10000)
+    notification_timer.timeout.connect(announce_finished)
+    def on_completed(_task_id, path):
+        last_download_path["value"] = path or engine_host.output_folder
+        notification_timer.start()
+    bridge.taskCompleted.connect(on_completed)
+
     engine.rootContext().setContextProperty("APP_DISPLAY_VERSION", APP_DISPLAY_VERSION)
     engine.rootContext().setContextProperty("APP_BUILD", APP_BUILD)
     engine.rootContext().setContextProperty("Bridge", bridge)
@@ -146,8 +177,9 @@ def main(argv: list[str] | None = None) -> int:
     engine.rootContext().setContextProperty("Settings", settings)
     engine.rootContext().setContextProperty("Operational", operational)
 
+    app.aboutToQuit.connect(controller.shutdown)
     app.aboutToQuit.connect(bridge.shutdown)
-    app.aboutToQuit.connect(lambda: engine_host.shutdown())
+    app.aboutToQuit.connect(lambda: engine_host.shutdown(timeout=10.0 if backend.IS_MACOS else 1.5))
 
     def _serve_history():
         bridge.history.set_entries(engine_host.history)
@@ -176,6 +208,44 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(300, app.quit)
         return 0 if app.exec() == 0 else 1
 
+    if backend.IS_MACOS:
+        app.setQuitOnLastWindowClosed(False)
+        menu_bar = QMenuBar()
+        menu = menu_bar.addMenu("VRKA")
+        about = QAction("About VRKA", menu_bar, menuRole=QAction.MenuRole.AboutRole)
+        about.triggered.connect(lambda: QMessageBox.about(None, "VRKA", f"VRKA {APP_DISPLAY_VERSION}"))
+        menu.addAction(about)
+
+        def show_window():
+            if not root_window.isVisible():
+                root_window.show()
+            root_window.raise_()
+            root_window.requestActivate()
+
+        def show_settings():
+            root_window.setProperty("currentPageIndex", 3)
+            show_window()
+
+        def quit_app():
+            if engine_host._core_adapter.scheduler.active_task_id is not None:
+                answer = QMessageBox.question(None, "Quit VRKA?",
+                                              "The active download will be paused. You can resume it later.")
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+            app.quit()
+
+        preferences = QAction("Settings…", menu_bar, menuRole=QAction.MenuRole.PreferencesRole)
+        preferences.setShortcut("Ctrl+,")
+        preferences.triggered.connect(show_settings)
+        menu.addAction(preferences)
+        quit_action = QAction("Quit VRKA", menu_bar, menuRole=QAction.MenuRole.QuitRole)
+        quit_action.setShortcut("Ctrl+Q")
+        quit_action.triggered.connect(quit_app)
+        menu.addAction(quit_action)
+        app.applicationStateChanged.connect(
+            lambda state: show_window() if state == Qt.ApplicationState.ApplicationActive else None
+        )
+
     # Main window is created and visible. Start backend worker threads and models:
     engine_host.start()
     for snapshot in engine_host.restored_task_snapshots():
@@ -196,6 +266,8 @@ def main(argv: list[str] | None = None) -> int:
             capture_dir = Path(argv[i + 1])
 
     exe_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else PROJECT_ROOT
+    if backend.IS_MACOS:
+        exe_dir = backend.CACHE_DIR / "verification"
 
     if verify_url:
         from PySide6.QtQuick import QQuickItem

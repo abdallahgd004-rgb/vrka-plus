@@ -111,7 +111,7 @@ class OperationalController(QObject):
         self._guiDispatch.connect(self._run_on_gui, Qt.ConnectionType.QueuedConnection)
 
         # Persistent Update Store & Batch Updater
-        self._store = UpdateStateStore()
+        self._store = UpdateStateStore(app.APP_DATA_DIR / "update_state.json" if app.IS_MACOS else None)
         self._batch_updater = BatchUpdater(self._store)
 
         self._browser_state: str = "idle"
@@ -189,7 +189,8 @@ class OperationalController(QObject):
         self._refresh_updater_snapshot()
         self._refresh_observer_snapshot()
         self._refresh_ubol_snapshot()
-        self._check_startup_updates_async()
+        if not app.IS_MACOS:
+            self._check_startup_updates_async()
 
     def _check_startup_updates_async(self) -> None:
         """Non-blocking 24-hour rate-limited component check at application startup."""
@@ -290,6 +291,15 @@ class OperationalController(QObject):
     @Slot(result=str)
     def clearBrowserSessionData(self) -> str:
         """Purge WebView2 session storage (cookies, cache, local storage) without touching settings or queue."""
+        if app.IS_MACOS:
+            if self._host._core_adapter.scheduler.active_task_id is not None:
+                return "Wait for the active download before clearing browser data."
+            try:
+                if app.BROWSER_SESSION_DIR.exists():
+                    shutil.rmtree(app.BROWSER_SESSION_DIR)
+            except OSError as exc:
+                return f"Could not clear browser data: {exc.strerror}"
+            return "Browser session data cleared."
         local_app_data = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
         cleared_paths = []
         possible_dirs = [
@@ -1090,7 +1100,7 @@ class OperationalController(QObject):
         """Collect and sanitize full operational diagnostics, copying to system clipboard."""
         lines = [
             f"=== VRKA {app.APP_DISPLAY_VERSION} OPERATIONAL DIAGNOSTICS ===",
-            f"OS: {platform.system()} {platform.release()} (x64) - Python {sys.version.split()[0]}",
+            f"OS: {platform.system()} {platform.release()} ({platform.machine()}) - Python {sys.version.split()[0]}",
             f"PySide6: {app.PySide6.__version__ if hasattr(app, 'PySide6') else 'Loaded'}",
             f"Application Version: {app.APP_DISPLAY_VERSION} (Build {app.APP_BUILD})",
             f"Active Output Folder: {self._host.output_folder}",

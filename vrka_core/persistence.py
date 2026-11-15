@@ -96,7 +96,7 @@ class TaskStore:
                     recovered.append(record)
                     changed = True
                     continue
-                if record.state == DownloadState.QUEUED:
+                if record.state in {DownloadState.QUEUED, DownloadState.PAUSED}:
                     recovered.append(record)
                     continue
                 replacement = TaskRecord.pending(record.spec)

@@ -55,6 +55,8 @@ _TK_AVAILABLE = False
 filedialog = None  # type: ignore
 messagebox = None  # type: ignore
 
+from vrka_core.candidates import DownloadState
+
 from vrka_core import (
     AutomaticFallbackExecutor,
     assemble_browser_capture,
@@ -79,7 +81,8 @@ from vrka_core import (
 APP_NAME = "VRKA"
 APP_VERSION = "4.5.3"
 APP_BUILD = "021"
-APP_DISPLAY_VERSION = "4.5.3"
+IS_MACOS = sys.platform == "darwin"
+APP_DISPLAY_VERSION = "4.5.3-macos.1" if IS_MACOS else APP_VERSION
 APP_AUTHOR = "MVRK"
 APP_COPYRIGHT = "Copyright © 2026 MVRK"
 MAX_LOG_LINES = 1000
@@ -144,7 +147,10 @@ def _staging_bytes(path):
     return total
 
 
-APP_DATA_DIR = Path.home() / ".vrka"
+LEGACY_VRKA_DIR = Path.home() / ".vrka"
+APP_DATA_DIR = Path.home() / "Library/Application Support/VRKA" if IS_MACOS else LEGACY_VRKA_DIR
+LOG_DIR = Path.home() / "Library/Logs/VRKA" if IS_MACOS else APP_DATA_DIR
+CACHE_DIR = Path.home() / "Library/Caches/VRKA" if IS_MACOS else None
 LEGACY_APP_DATA_DIR = Path.home() / ".seal_desktop"
 HISTORY_FILE = APP_DATA_DIR / "history.json"
 SETTINGS_FILE = APP_DATA_DIR / "settings.json"
@@ -153,10 +159,10 @@ LOCAL_APP_DATA = Path(
     os.environ.get("LOCALAPPDATA")
     or (Path.home() / "AppData" / "Local" if os.name == "nt" else APP_DATA_DIR)
 )
-RUNTIME_DIR = LOCAL_APP_DATA / "VRKA" / "runtime"
+RUNTIME_DIR = APP_DATA_DIR / "runtime" if IS_MACOS else LOCAL_APP_DATA / "VRKA" / "runtime"
 RUNTIME_STATE_FILE = RUNTIME_DIR / "runtime.json"
-BROWSER_SESSION_DIR = LOCAL_APP_DATA / "VRKA" / "browser-session"
-STAGING_DIR = LOCAL_APP_DATA / "VRKA" / "staging"
+BROWSER_SESSION_DIR = (CACHE_DIR or LOCAL_APP_DATA / "VRKA") / "browser-session"
+STAGING_DIR = APP_DATA_DIR / "staging" if IS_MACOS else LOCAL_APP_DATA / "VRKA" / "staging"
 
 
 def _write_crash_log(message):
@@ -164,7 +170,7 @@ def _write_crash_log(message):
     console, so without this, any startup failure just makes the app vanish
     with zero feedback. This ensures there's always a file to check."""
     try:
-        log_dir = APP_DATA_DIR
+        log_dir = LOG_DIR
         log_dir.mkdir(parents=True, exist_ok=True)
         with open(log_dir / "crash_log.txt", "a", encoding="utf-8") as f:
             f.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n{message}\n")
@@ -192,6 +198,30 @@ def migrate_legacy_app_data():
     except Exception:
         _write_crash_log("Legacy data migration failed:\n" + traceback.format_exc())
     return migrated
+
+
+def migrate_macos_data():
+    """Import valid legacy documents without overwriting existing Mac data."""
+    if not IS_MACOS:
+        return
+    from vrka_core.persistence import TaskStore, TaskStoreError
+
+    for name, expected_type in (("settings.json", dict), ("history.json", list), ("tasks.json", dict)):
+        source = LEGACY_VRKA_DIR / name
+        destination = APP_DATA_DIR / name
+        if not source.is_file() or destination.exists():
+            continue
+        try:
+            if source.stat().st_size > 32 * 1024 * 1024:
+                raise ValueError("Legacy data is too large")
+            value = json.loads(source.read_text(encoding="utf-8"))
+            if not isinstance(value, expected_type):
+                raise ValueError("Unexpected legacy document type")
+            if name == "tasks.json":
+                TaskStore(source).load()
+            _atomic_write_json(destination, value)
+        except (OSError, ValueError, TaskStoreError) as exc:
+            _write_crash_log(f"Could not migrate {name}: {type(exc).__name__}")
 
 
 def _atomic_write_json(path, value):
@@ -244,6 +274,8 @@ def _ensure_pil():
 QUALITY_MAP = {
     "Best Available": None,
     "2160p (4K)": 2160,
+    "4K (2160p)": 2160,
+    "8K (4320p)": 4320,
     "1440p (2K)": 1440,
     "1080p (Full HD)": 1080,
     "720p (HD)": 720,
@@ -252,6 +284,8 @@ QUALITY_MAP = {
 }
 
 AUDIO_FORMAT_MAP = {
+    "best": "best", "mp3": "mp3", "m4a": "m4a", "flac": "flac",
+    "opus": "opus", "wav": "wav", "aac": "aac",
     "MP3": "mp3",
     "MP3 (Compressed)": "mp3",
     "Opus": "opus",
@@ -791,6 +825,25 @@ def parse_time_to_seconds(time_str):
     return None
 
 
+def parse_clip_time(value):
+    """Read whole seconds, MM:SS, or HH:MM:SS for a clip boundary."""
+    parts = str(value).strip().split(":")
+    if len(parts) > 3 or not all(re.fullmatch(r"\d{1,9}", part) for part in parts):
+        raise ValueError("Enter a time as seconds, MM:SS, or HH:MM:SS.")
+    first, *remaining = map(int, parts)
+    if any(part >= 60 for part in remaining):
+        raise ValueError("Minutes and seconds after a colon must be below 60.")
+    for part in remaining:
+        first = first * 60 + part
+    return first
+
+
+def clip_time_label(seconds, separator=":"):
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    return separator.join(f"{part:02d}" for part in (hours, minutes, seconds))
+
+
 def build_video_format(height, prefer_60fps):
     """Build a yt-dlp format-selector string for the chosen quality/fps.
 
@@ -1023,6 +1076,16 @@ def resolve_ffmpeg_location():
     """Return the directory containing validated ffmpeg and ffprobe binaries.
     Prefers the local managed runtime in %LOCALAPPDATA%\\VRKA\\runtime, then
     bundled beside the application, otherwise returns None."""
+    if IS_MACOS:
+        bundled = resource_path("ffmpeg_bin")
+        if all((bundled / name).is_file() for name in ("ffmpeg", "ffprobe")):
+            return str(bundled)
+        if not is_frozen():
+            ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+            if ffmpeg and ffprobe and Path(ffmpeg).parent == Path(ffprobe).parent:
+                return str(Path(ffmpeg).parent)
+        return None
+
     exe_suffix = ".exe" if os.name == "nt" else ""
     ffmpeg_active = RUNTIME_DIR / f"ffmpeg{exe_suffix}"
     ffprobe_active = RUNTIME_DIR / f"ffprobe{exe_suffix}"
@@ -1054,6 +1117,8 @@ def ensure_ffmpeg_runtime(progress_callback=None):
     existing = resolve_ffmpeg_location()
     if existing:
         return existing
+    if IS_MACOS:
+        raise RuntimeError("FFmpeg is missing. Reinstall VRKA from its disk image.")
     if not _FFMPEG_BOOTSTRAP_LOCK.acquire(blocking=False):
         with _FFMPEG_BOOTSTRAP_LOCK:
             existing = resolve_ffmpeg_location()
@@ -1310,7 +1375,8 @@ def build_self_invocation():
         open instead of actually running yt-dlp/pip)."""
     if getattr(sys, "frozen", False):
         return [sys.executable]
-    return [sys.executable, os.path.abspath(__file__)]
+    entry_point = Path(__file__).with_name("vrka_qml_app.py") if IS_MACOS else Path(__file__)
+    return [sys.executable, str(entry_point.resolve())]
 
 
 def is_frozen():
@@ -1413,7 +1479,7 @@ def resolve_ytdlp_backend():
     _ensure_yt_dlp()
     """Prefer a validated managed binary and safely fall back to the bundle."""
     active = _runtime_paths()["active"]
-    if active.is_file():
+    if not IS_MACOS and active.is_file():
         valid, version, _reason = validate_ytdlp_binary(active)
         if valid:
             return YTDLPBackend("managed", (str(active),), version, str(active))
@@ -2127,14 +2193,14 @@ def _find_webview2_runtime_folder():
 
 
 UBOL_EXTENSION_DIRNAME = "ubol"
-BROWSER_EXT_DIR = LOCAL_APP_DATA / "VRKA" / "browser-ext"
+BROWSER_EXT_DIR = (CACHE_DIR or LOCAL_APP_DATA / "VRKA") / "browser-ext"
 
 
 def _bundled_ubol_zip():
     """Return the active or bundled uBlock Origin Lite extension archive, or None."""
     try:
         managed = BROWSER_EXT_DIR / "ubol.zip"
-        if managed.is_file():
+        if not IS_MACOS and managed.is_file():
             return managed
         candidate = resource_path("assets/browser_protection/ubol.zip")
         return candidate if candidate.is_file() else None
@@ -2546,6 +2612,10 @@ def run_browser_verification_helper(start_url, result_path, *, protected=False):
     No VRKA-side ad/popup/tracker filtering exists; the native layer only
     keeps page-created windows inside the session and installs uBOL.
     """
+    if IS_MACOS:
+        from vrka_core.macos_browser import run_browser
+        return run_browser(start_url, Path(result_path))
+
     result_path = Path(result_path)
     profile_path = result_path.with_suffix(".profile")
     profile_path.mkdir(parents=True, exist_ok=True)
@@ -3852,7 +3922,7 @@ def probe_failure_overridden_by_browser_observation(bundle, category):
         observed = int(getattr(bundle, "observed_status", 0) or 0)
     except (TypeError, ValueError):
         observed = 0
-    return observed == 200 and category in ("cloudflare", "expired", "http")
+    return observed in (200, 206) and category in ("cloudflare", "expired", "http")
 
 
 def external_replay_rejected_by_server(override_credit, transfer_error):
@@ -3906,6 +3976,90 @@ def _append_request_context_arguments(arguments, opts, candidate=None):
             arguments += ["--add-header", f"{name}:{value}"]
     return arguments
 
+def _refresh_playlist_entry_url(task, context):
+    """Refresh expiring entry links by matching their identity in the source playlist."""
+    from vrka_core.playlist_identity import entry_identity, entry_url, is_stable_youtube_url
+    from vrka_core.ownership import terminate_process_tree
+    opts = task.options
+    source = opts.get("playlist_source_url")
+    identity = opts.get("playlist_entry_identity")
+    if not source or not identity or is_stable_youtube_url(task.url):
+        return
+    command = list(resolve_ytdlp_backend().command) + ["--ignore-config", "--flat-playlist", "--dump-single-json", "--skip-download", "--yes-playlist", "--playlist-end", "501"]
+    mode = opts.get("cookie_mode")
+    if mode == "browser" and opts.get("cookie_browser"):
+        browser = str(opts["cookie_browser"]).lower()
+        if opts.get("cookie_profile"):
+            browser += ":" + str(opts["cookie_profile"])
+        command += ["--cookies-from-browser", browser]
+    elif mode in ("file", "session"):
+        cookie = opts.get("cookie_file" if mode == "file" else "session_cookie_file")
+        if cookie:
+            command += ["--cookies", str(cookie)]
+    if opts.get("referer"):
+        command += ["--referer", str(opts["referer"])]
+    if opts.get("origin"):
+        command += ["--add-header", "Origin:" + str(opts["origin"])]
+    for name, value in (opts.get("custom_headers") or {}).items():
+        command += ["--add-header", f"{name}:{value}"]
+    if opts.get("proxy"):
+        command += ["--proxy", str(opts["proxy"])]
+    if opts.get("force_ipv4"):
+        command.append("--force-ipv4")
+    command += ["--", validate_media_url(source)]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               encoding="utf-8", errors="replace", start_new_session=IS_MACOS,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    release = context.own_process(process)
+    try:
+        try:
+            stdout, _ = process.communicate(timeout=90)
+        except subprocess.TimeoutExpired:
+            terminate_process_tree(process)
+            process.communicate()
+            raise RuntimeError("Refreshing the playlist timed out.")
+        context.check_cancelled()
+        if process.returncode or len(stdout) > 12_000_000:
+            raise RuntimeError("Could not refresh the playlist video link. Check the connection and sign-in settings.")
+        try:
+            data = json.loads(stdout)
+            entries = data.get("entries") or []
+            matches = [entry for entry in entries if isinstance(entry, dict) and entry_identity(entry) == identity]
+        except (ValueError, TypeError, AttributeError):
+            raise RuntimeError("Could not read the refreshed playlist.")
+        if len(matches) != 1 or not entry_url(matches[0]):
+            raise RuntimeError("The selected video could not be uniquely identified in the updated playlist. Select it again.")
+        opts["resolved_media_url"] = validate_media_url(entry_url(matches[0]))
+    finally:
+        release()
+
+
+def _playlist_template(template, opts, mode):
+    """Apply stable playlist metadata and distinguish requested video qualities."""
+    if not opts.get("playlist_individual") or not opts.get("playlist_index_snapshot"):
+        return template
+    index = int(opts["playlist_index_snapshot"])
+    title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(opts.get("playlist_title_snapshot") or "playlist"))[:200].strip(" .") or "playlist"
+    title = title.replace("%", "%%")
+    def replacement(match):
+        field, width, fmt = match.groups()
+        if field in ("playlist_index", "playlist_autonumber"):
+            return str(index).zfill(min(int(width or 0), 16))
+        return title
+    template = re.sub(r"(?<!%)%\((playlist_index|playlist_autonumber|playlist_title|playlist)\)(?:0?(\d+))?([sd])", replacement, template)
+    if re.search(r"(?<!%)%\(playlist(?:_|\))", template):
+        raise ValueError("This playlist output template uses metadata that cannot be preserved. Use playlist_index or playlist_title.")
+    height = QUALITY_MAP.get(opts.get("quality")) if mode == "video" else None
+    if height:
+        label = f" [{height}p]"
+        position = template.rfind("%(ext)")
+        if position >= 1 and template[position - 1] == ".":
+            template = template[:position - 1] + label + template[position - 1:]
+        else:
+            template += label
+    return validate_output_template(template)
+
+
 def _standard_ytdlp_arguments(
     task,
     output_folder,
@@ -3915,7 +4069,19 @@ def _standard_ytdlp_arguments(
 ):
     """One authoritative translation from VRKA controls to yt-dlp CLI flags."""
     opts = task.options
-    template = validate_output_template(opts.get("output_template"))
+    template = _playlist_template(validate_output_template(opts.get("output_template")), opts, task.mode)
+    clip = opts.get("clip_range")
+    if clip is not None:
+        start, end = clip
+        if type(start) is not int or type(end) is not int or not 0 <= start < end:
+            raise ValueError("Invalid clip time range.")
+        start_label, end_label = (clip_time_label(t, "-") for t in clip)
+        # Keep the range visible even when yt-dlp truncates a long filename.
+        folder, name = os.path.split(template)
+        height = QUALITY_MAP.get(opts.get("quality")) if task.mode == "video" else None
+        quality_label = f" [{height}p]" if height else ""
+        template = os.path.join(folder, f"[{start_label} to {end_label}]{quality_label} {name}")
+        download_section = f"*{start}-{end}"
     resolved_title = str(opts.get("resolved_media_title") or "").strip()
     if resolved_title and "%(title)s" in template:
         template = template.replace("%(title)s", resolved_title)
@@ -3938,10 +4104,26 @@ def _standard_ytdlp_arguments(
     if os.name == "nt":
         args.append("--windows-filenames")
 
+    if clip is not None:
+        if opts.get("is_playlist") or opts.get("playlist_individual"):
+            raise ValueError("Use a single video link to download clips.")
+        args += [
+            "--no-ignore-errors", "--playlist-end", "1",
+            "--downloader-args", "ffmpeg_o:-loglevel error -abort_on empty_output -stats_period 0.5 -progress pipe:2",
+            "--match-filters", f"!playlist_index & !is_live & duration >=? {end}",
+        ]
+    elif opts.get("playlist_individual"):
+        args.append("--no-ignore-errors")
     if opts.get("is_playlist"):
-        if str(opts.get("playlist_start") or "").isdigit():
+        args.append("--yes-playlist")
+        selected = opts.get("playlist_items") or []
+        if selected:
+            if any(isinstance(item, bool) or not isinstance(item, int) or item < 1 for item in selected):
+                raise ValueError("Invalid playlist selection.")
+            args += ["--playlist-items", ",".join(str(item) for item in selected)]
+        if not selected and str(opts.get("playlist_start") or "").isdigit() and int(opts["playlist_start"]) > 0:
             args += ["--playlist-start", str(int(opts["playlist_start"]))]
-        if str(opts.get("playlist_end") or "").isdigit():
+        if not selected and str(opts.get("playlist_end") or "").isdigit() and int(opts["playlist_end"]) > 0:
             args += ["--playlist-end", str(int(opts["playlist_end"]))]
     else:
         args.append("--no-playlist")
@@ -3963,11 +4145,16 @@ def _standard_ytdlp_arguments(
         format_selector = format_override or build_video_format(
             height, opts.get("fps60", False)
         )
-        args += ["-f", format_selector, "--merge-output-format", "mp4"]
+        video_format = str(opts.get("video_format") or "mp4")
+        if video_format not in ("mp4", "mkv"):
+            raise ValueError("Unsupported video format.")
+        args += ["-f", format_selector, "--merge-output-format", video_format]
+        if opts.get("video_format"):
+            args += ["--remux-video", video_format]
         if opts.get("embed_metadata"):
             args.append("--embed-metadata")
 
-    if opts.get("download_subs"):
+    if clip is None and opts.get("download_subs"):
         args.append("--write-subs")
         if opts.get("auto_captions"):
             args.append("--write-auto-subs")
@@ -4002,12 +4189,18 @@ def _standard_ytdlp_arguments(
     if opts.get("format_sort"):
         args += ["--format-sort", str(opts["format_sort"])]
 
-    if opts.get("use_archive"):
-        archive_path, migrated = migrate_download_archive(output_folder)
+    if clip is None and opts.get("use_archive"):
+        scope = str(opts.get("playlist_archive_scope") or "")
+        if scope:
+            if not re.fullmatch(r"(?:video_(?:mp4|mkv)(?:_(?:best|360|480|720|1080|1440|2160|4320))?|audio_(?:best|mp3|m4a|flac|opus|wav|aac))", scope):
+                raise ValueError("Invalid playlist archive scope.")
+            archive_path, migrated = Path(output_folder) / f"vrka_download_archive_{scope}.txt", []
+        else:
+            archive_path, migrated = migrate_download_archive(output_folder)
         args += ["--download-archive", str(archive_path)]
         opts["_archive_migrated_from"] = migrated
 
-    if opts.get("sponsorblock"):
+    if clip is None and opts.get("sponsorblock"):
         categories = opts.get("sponsorblock_categories") or "sponsor"
         args += ["--sponsorblock-remove", str(categories)]
 
@@ -4027,10 +4220,12 @@ def _standard_ytdlp_arguments(
         args += ["--impersonate", str(opts["_needs_impersonation"]).lower()]
         args += ["--extractor-args", "generic:impersonate"]
 
-    if opts.get("allow_remote_components", True):
+    if not IS_MACOS and opts.get("allow_remote_components", True):
         args += ["--remote-components", "ejs:github"]
 
     ffmpeg_dir = resolve_ffmpeg_location()
+    if IS_MACOS and is_frozen() and not ffmpeg_dir:
+        ffmpeg_dir = ensure_ffmpeg_runtime()
     if not ffmpeg_dir:
         try:
             ffmpeg_dir = ensure_ffmpeg_runtime()
@@ -4054,7 +4249,7 @@ def _standard_ytdlp_arguments(
     # Optional aria2c transport backend for compatible workloads.  Engaged only
     # when the user opts in AND a real aria2c binary is discoverable; otherwise
     # the native yt-dlp transport (with concurrent fragments above) is used.
-    if str(opts.get("transport_backend") or "").lower() == "aria2c":
+    if clip is None and str(opts.get("transport_backend") or "").lower() == "aria2c":
         aria2c = _find_aria2c()
         if aria2c:
             args += [
@@ -4207,11 +4402,13 @@ def build_custom_ytdlp_command(task, output_folder):
     ]
     if os.name == "nt":
         command.append("--windows-filenames")
-    if opts.get("allow_remote_components", True) and not _has_cli_option(
+    if not IS_MACOS and opts.get("allow_remote_components", True) and not _has_cli_option(
         arguments, "--remote-components"
     ):
         command += ["--remote-components", "ejs:github"]
     ffmpeg_dir = resolve_ffmpeg_location()
+    if IS_MACOS and is_frozen() and not ffmpeg_dir:
+        ffmpeg_dir = ensure_ffmpeg_runtime()
     if not ffmpeg_dir:
         try:
             ffmpeg_dir = ensure_ffmpeg_runtime()
@@ -5044,6 +5241,7 @@ class VRKADownloader:
         state = record.state.value
         status = {
             "queued": "queued",
+            "paused": "paused",
             "completed": "completed",
             "failed": "error",
             "cancelled": "canceled",
@@ -5056,10 +5254,10 @@ class VRKADownloader:
             options=options,
             status=status,
             progress=record.progress,
-            title=record.title,
+            title=record.title or str(options.get("playlist_item_title") or options.get("clip_title") or ""),
             output_path=record.output_path,
             error=record.error,
-            stage="Waiting" if status == "queued" else "Starting",
+            stage="Paused" if status == "paused" else ("Waiting" if status == "queued" else "Starting"),
             speed=record.speed,
             eta=record.eta,
         )
@@ -5078,6 +5276,8 @@ class VRKADownloader:
         try:
             return self._run_standard_task(task, output_folder, context.cancel_event)
         except YTDLPCommandError as exc:
+            if task.options.get("playlist_individual") or task.options.get("clip_range") is not None:
+                raise
             # A fast direct-path failure in a browser-recoverable category
             # continues on the SAME task through the automatic
             # protected-browser fallback. Genuinely invalid/unrecoverable
@@ -5289,7 +5489,7 @@ class VRKADownloader:
             "continue using your computer normally.")
         episode.request_media_capture()
         try:
-            capture = self._collect_browser_capture(episode, context)
+            capture = self._collect_browser_capture(episode, context, bundle)
         except BrowserFallbackError as exc:
             # The user closed the protected browser (or it exited) before
             # the capture finished: a clean cancellation of the
@@ -5303,6 +5503,9 @@ class VRKADownloader:
             raise BrowserContextCancelled(
                 "Protected browser closed. Browser-context download was "
                 "cancelled: no media bytes were captured during playback.")
+        if IS_MACOS:
+            if capture.get("stopped"):
+                raise RuntimeError(str(capture["stopped"]))
         objects_dir = Path(capture["objects_dir"])
         try:
             episode.cleanup_paths = tuple(episode.cleanup_paths) + (objects_dir,)
@@ -5311,9 +5514,28 @@ class VRKADownloader:
         staging_dir = task.options.get("_staging_dir")
         assembled_path = Path(staging_dir) / "browser-context-media" / "assembled.bin"
         assembled_path.parent.mkdir(parents=True, exist_ok=True)
-        report = assemble_browser_capture(
-            capture.get("objects", []), objects_dir, assembled_path,
-            capture.get("redirects") or {})
+        if bundle.media_kind.value == "dash":
+            from vrka_core.media_assembly import assemble_dash_tracks
+            tracks = assemble_dash_tracks(objects, objects_dir, assembled_path.parent, bundle.media_url)
+            if not tracks.get("audio") or (task.mode == "video" and not tracks.get("video")):
+                raise RuntimeError("The browser did not capture complete DASH tracks.")
+            if task.mode == "audio":
+                assembled_path = tracks["audio"]
+            else:
+                assembled_path = assembled_path.with_suffix(".mp4")
+                self._run_browser_ffmpeg(context, [
+                    "-i", str(tracks["video"]), "-i", str(tracks["audio"]),
+                    "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", str(assembled_path),
+                ])
+            report = {"assembled": True, "mode": "dash"}
+        elif bundle.media_kind.value == "direct":
+            from vrka_core.media_assembly import assemble_direct_capture
+            report = assemble_direct_capture(objects, objects_dir, assembled_path, bundle.media_url)
+        else:
+            report = assemble_browser_capture(
+                objects, objects_dir, assembled_path, capture.get("redirects") or {})
+            if IS_MACOS and report.get("mode") != "playlist":
+                raise RuntimeError("The browser did not capture a verifiable media playlist.")
         if not report.get("assembled"):
             raise RuntimeError(
                 f"capture assembly failed: {report.get('reason', 'unknown')}")
@@ -5334,6 +5556,8 @@ class VRKADownloader:
                 f"{report.get('playlist_segments')} playlist segments; "
                 "let the protected browser play the full media for a "
                 "complete capture")
+        if expected > 0 and duration > 0 and duration < expected - 1:
+            raise RuntimeError("The browser captured only part of the media duration.")
         if duration <= 0 and not (summary or {}).get("streams"):
             from vrka_core.media_assembly import classify as _classify_capture
             composition = {}
@@ -5345,11 +5569,15 @@ class VRKADownloader:
                 "assembled media failed validation "
                 f"(mode={report.get('mode')}, segments={report.get('segments')}, "
                 f"bytes={report.get('bytes')}, composition={composition})")
+        if task.mode == "audio":
+            assembled_path = self._convert_browser_audio(task, context, assembled_path)
         final_path = self._place_browser_context_output(
             task, output_folder, assembled_path, summary or {})
         if not task.title:
             task.title = bundle.referer or task.url
         task.output_path = str(final_path)
+        # The rejected replay is finished. Only the browser output decides this task.
+        task._handoff_transfer = None
         context.progress(
             1.0, title=task.title, output_path=str(final_path))
         context.log("Browser-context transfer finished; media validated.")
@@ -5376,7 +5604,7 @@ class VRKADownloader:
     BROWSER_CAPTURE_SETTLE_SECONDS = 8.0
     BROWSER_CAPTURE_PLAYTHROUGH_SECONDS = 5400.0
 
-    def _collect_browser_capture(self, episode, context):
+    def _collect_browser_capture(self, episode, context, bundle=None):
         """Passive coverage monitor for the browser-context transfer.
 
         The USER drives playback (and any seeking) in the protected browser;
@@ -5413,12 +5641,18 @@ class VRKADownloader:
                 episode._capture_seq = int(payload.get("capture_seq") or 0)
             except Exception:
                 pass
+            if payload.get("drm_detected"):
+                raise BrowserFallbackError("The browser detected protected media.")
             capture = payload.get("media_capture") or {}
             current = int(capture.get("total_bytes") or 0)
             if current > int(best.get("total_bytes") or 0):
                 best = capture
             if capture.get("stopped"):
-                return best or capture
+                return capture if IS_MACOS else best or capture
+            if bundle is not None and bundle.media_kind.value == "direct":
+                if any(item["url"] == bundle.media_url and item["status"] == 200
+                       for item in capture.get("objects", ())):
+                    return capture
             if current > last_bytes:
                 last_bytes = current
                 last_growth = time.monotonic()
@@ -5496,10 +5730,40 @@ class VRKADownloader:
         except Exception:
             return None
 
+    def _convert_browser_audio(self, task, context, assembled_path):
+        """Apply the task's audio settings to a validated browser capture."""
+        audio_format = AUDIO_FORMAT_MAP.get(task.options.get("audio_format"), "mp3")
+        codec = {"mp3": "libmp3lame", "opus": "libopus", "wav": "pcm_s16le", "flac": "flac", "m4a": "aac", "aac": "aac", "best": "copy"}[audio_format]
+        result = assembled_path.with_suffix(".mka" if audio_format == "best" else f".{audio_format}")
+        arguments = ["-i", str(assembled_path), "-vn", "-c:a", codec]
+        if audio_format == "mp3":
+            arguments += ["-b:a", MP3_BITRATE_MAP.get(task.options.get("mp3_bitrate"), "320K")]
+        self._run_browser_ffmpeg(context, arguments + [str(result)])
+        return result
+
+    def _run_browser_ffmpeg(self, context, arguments):
+        ffmpeg = Path(ensure_ffmpeg_runtime()) / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+        command = [str(ffmpeg), "-nostdin", "-v", "error", *arguments]
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=IS_MACOS,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+            release = context.own_process(process)
+            try:
+                code = process.wait()
+                context.check_cancelled()
+                if code:
+                    raise RuntimeError("FFmpeg could not process the browser capture.")
+            finally:
+                release()
+
     def _place_browser_context_output(self, task, output_folder, assembled_path,
                                       summary):
         formats = str(summary.get("format", {}).get("format_name") or "")
         extension = ".ts" if "mpegts" in formats else ".mp4"
+        if assembled_path.suffix in {".mp3", ".opus", ".wav", ".flac", ".m4a", ".aac", ".mka"}:
+            extension = assembled_path.suffix
+        elif "webm" in formats:
+            extension = ".webm"
         base_title = re.sub(
             r'[<>:"/\\|?*\x00-\x1f]', "_", (task.title or "media"))[:120].strip(" .") or "media"
         output_dir = Path(output_folder)
@@ -5510,7 +5774,12 @@ class VRKADownloader:
             final_path = Path(output_folder) / (
                 f"{base_title} (browser-captured {index}){extension}")
             index += 1
-        assembled_path.replace(final_path)
+        temporary = output_dir / f".vrka-{uuid.uuid4().hex}.tmp"
+        try:
+            shutil.copyfile(assembled_path, temporary)
+            temporary.replace(final_path)
+        finally:
+            temporary.unlink(missing_ok=True)
         return final_path
 
     def _execute_core_task(self, task, context):
@@ -5518,18 +5787,26 @@ class VRKADownloader:
         record = getattr(task, "_core_record", None)
         if record is None:
             raise RuntimeError("Build010 core record is unavailable for this task")
-        staging_path = STAGING_DIR / str(uuid.uuid4())
+        staging_path = STAGING_DIR / str(uuid.UUID(task.id))
         task._core_context = context
+        task.options.pop("_browser_fallback_attempted", None)
+        completed = False
         context.log(f"Starting: {task.url}")
         try:
+            if task.options.get("playlist_individual") and task.options.get("is_playlist"):
+                raise ValueError("This older playlist task has no stable video link. Load the playlist and select the video again.")
             output_path = Path(task.options["output_folder"]).expanduser()
             if output_path.exists() and not output_path.is_dir():
                 raise NotADirectoryError("The selected output path is not a folder.")
             output_path.mkdir(parents=True, exist_ok=True)
             output_folder = str(output_path.resolve())
             STAGING_DIR.mkdir(parents=True, exist_ok=True)
-            staging_path.mkdir()
+            if staging_path.is_symlink():
+                raise RuntimeError("Invalid download staging directory.")
+            staging_path.mkdir(mode=0o700, exist_ok=True)
             task.options["_staging_dir"] = str(staging_path)
+            if task.options.get("playlist_individual"):
+                _refresh_playlist_entry_url(task, context)
 
             direct = lambda _record, active_context: self._run_core_direct_attempt(
                 task, output_folder, active_context,
@@ -5560,6 +5837,8 @@ class VRKADownloader:
                 _browser_fallback_wrapped,
                 enabled=lambda current: (
                     current.spec.mode != "custom"
+                    and not current.spec.options.get("is_playlist", False)
+                    and current.spec.options.get("clip_range") is None
                     and bool(current.spec.options.get("browser_fallback_enabled", True))
                     and not bool(task.options.get("_browser_fallback_attempted", False))
                 ),
@@ -5573,6 +5852,7 @@ class VRKADownloader:
                 eta=task.eta or None,
             )
             context.log(f"Completed: {task.title or task.url}")
+            completed = True
         except DownloadCanceled as exc:
             raise TaskCancelled(task.id) from exc
         except TaskCancelled:
@@ -5583,7 +5863,8 @@ class VRKADownloader:
         finally:
             self._clear_resolved_handoff_options(task)
             cleanup_task_session_cookie(task)
-            _safe_remove_staging_dir(staging_path)
+            if completed or record.state == DownloadState.CANCELLED:
+                _safe_remove_staging_dir(staging_path)
             task.options.pop("_staging_dir", None)
     # ------------------------------------------------------------------
     # Queue worker (background thread)
@@ -5668,7 +5949,7 @@ class VRKADownloader:
         if cancel_event.is_set():
             raise DownloadCanceled()
         _backend, command = build_candidate_probe_command(task, candidate)
-        creation_kwargs = {}
+        creation_kwargs = {"start_new_session": True} if IS_MACOS else {}
         if os.name == "nt":
             creation_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         proc = subprocess.Popen(
@@ -5754,7 +6035,7 @@ class VRKADownloader:
             f"[runtime] yt-dlp {backend.version} ({backend.source})",
         ))
         self.ui_queue.put(("log", f"[yt-dlp] {sanitize_command_for_log(command)}"))
-        creation_kwargs = {}
+        creation_kwargs = {"start_new_session": True} if IS_MACOS else {}
         if os.name == "nt":
             creation_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         proc = subprocess.Popen(
@@ -5771,15 +6052,25 @@ class VRKADownloader:
         core_context = getattr(task, "_core_context", None)
         percent_pattern = re.compile(r"(\d{1,3}(?:\.\d+)?)%")
         metrics_pattern = re.compile(r"\bat\s+(\S+/s)\s+ETA\s+([0-9:]+)")
+        clip = task.options.get("clip_range")
+        clip_duration_us = (clip[1] - clip[0]) * 1_000_000 if clip is not None else None
         output_tail = []
         last_progress_emit = 0.0
         last_progress_log = 0.0
+        playlist_index = 0
+        playlist_total = 0
 
         def on_line(raw_line):
-            nonlocal last_progress_emit, last_progress_log
+            nonlocal last_progress_emit, last_progress_log, playlist_index, playlist_total
             line = raw_line.rstrip()
             if not line:
                 return
+            if task.options.get("is_playlist"):
+                item = re.search(r"Downloading item (\d+) of (\d+)", line)
+                if item:
+                    playlist_index, playlist_total = map(int, item.groups())
+                    task.stage = f"Playlist item {playlist_index} of {playlist_total}"
+                    self.ui_queue.put(("task_metrics", task.id, task.stage, "", ""))
             if line.startswith("__VRKA_TITLE__"):
                 # ``--print before_dl:`` is emitted by yt-dlp immediately before
                 # the real transfer begins. HLS streams downloaded through the
@@ -5790,11 +6081,40 @@ class VRKADownloader:
                 handoff_signal = getattr(task, "_handoff_transfer_started", None)
                 if handoff_signal is not None:
                     handoff_signal.set()
-                task.title = line[len("__VRKA_TITLE__"):].strip() or task.title
+                media_title = line[len("__VRKA_TITLE__"):].strip()
+                if media_title:
+                    if clip is not None:
+                        start_label, end_label = map(clip_time_label, clip)
+                        media_title = f"[{start_label} – {end_label}] {media_title}"
+                    task.title = media_title
                 if task.title:
                     self.ui_queue.put(("task_title", task.id, task.title))
                     if core_context is not None:
                         core_context.progress(task.progress, title=task.title)
+                if clip_duration_us:
+                    task.stage = "Preparing clip"
+                    self.ui_queue.put(("task_metrics", task.id, task.stage, "", ""))
+                return
+            if clip_duration_us and line.startswith("out_time_us="):
+                timestamp = line.split("=", 1)[1]
+                if timestamp.isdecimal():
+                    # This clock measures the written clip, not the source timeline.
+                    # Leave room for muxing and other postprocessing before completion.
+                    progress = min(int(timestamp) / clip_duration_us, 0.99)
+                    now = time.monotonic()
+                    if progress > task.progress and now - last_progress_emit >= PROGRESS_EMIT_INTERVAL_SECONDS:
+                        task.progress = progress
+                        task.stage = "Downloading clip"
+                        last_progress_emit = now
+                        self.ui_queue.put(("task_progress", task.id, progress))
+                        self.ui_queue.put(("task_metrics", task.id, task.stage, "", ""))
+                        if core_context is not None:
+                            core_context.progress(progress, title=task.title or None)
+                return
+            if clip_duration_us and re.fullmatch(
+                r"(?:frame|fps|stream_\d+_\d+_q|bitrate|total_size|out_time_ms|out_time|"
+                r"dup_frames|drop_frames|speed|progress)=.*", line,
+            ):
                 return
             handoff_signal = getattr(task, "_handoff_transfer_started", None)
             if line.startswith("[download] Destination:") and handoff_signal is not None:
@@ -5827,8 +6147,16 @@ class VRKADownloader:
                     progress = min(max(float(match.group(1)) / 100.0, 0.0), 1.0)
                     if handoff_signal is not None:
                         handoff_signal.set()
+                    if task.options.get("is_playlist"):
+                        if playlist_total:
+                            progress = min((playlist_index - 1 + progress) / playlist_total, 0.999)
+                        else:
+                            progress = 0.0
+                        task.stage = (f"Playlist item {playlist_index} of {playlist_total}"
+                                      if playlist_total else "Downloading playlist")
+                    else:
+                        task.stage = "Downloading"
                     task.progress = progress
-                    task.stage = "Downloading"
                     metrics_match = metrics_pattern.search(line)
                     if metrics_match:
                         task.speed, task.eta = metrics_match.groups()
@@ -5903,12 +6231,20 @@ class VRKADownloader:
                 output or f"Exit code {result.returncode}",
                 stage=getattr(task, "stage", ""),
             )
+            message = classification.friendly_message
+            if task.options.get("playlist_individual"):
+                from vrka_core.header_security import redact_secrets_from_text
+                details = next((line for line in reversed(output.splitlines()) if "ERROR:" in line), "")
+                if details:
+                    details = re.sub(r"https?://\S+", "[link]", redact_secrets_from_text(details))
+                    message = f"{message} {details[:400]}"
             raise YTDLPCommandError(
-                classification.friendly_message,
+                message,
                 category=classification.category.value,
                 output=output,
                 reason=classification.reason,
             )
+
     def _run_standard_subprocess_task(self, task, output_folder, cancel_event):
         opts = task.options
         if opts.get("session_drm_detected"):
@@ -5916,23 +6252,8 @@ class VRKADownloader:
                 "The verification window detected encrypted media. VRKA will not bypass DRM.",
                 category="drm",
             )
-        trim_enabled = opts.get("trim_enabled")
-        if trim_enabled is False:
-            wants_trim = False
-            start_sec = None
-            end_sec = None
-        elif trim_enabled is True:
-            start_sec = parse_time_to_seconds(opts.get("start_time", ""))
-            end_sec = parse_time_to_seconds(opts.get("end_time", ""))
-            wants_trim = (start_sec is not None and start_sec > 0) or (end_sec is not None and end_sec > 0) or (start_sec is not None and end_sec is not None and start_sec < end_sec)
-        else:
-            # Legacy/test callers without explicit trim_enabled boolean
-            start_sec = parse_time_to_seconds(opts.get("start_time", ""))
-            end_sec = parse_time_to_seconds(opts.get("end_time", ""))
-            wants_trim = (start_sec is not None and start_sec > 0) or (end_sec is not None and end_sec > 0)
-        ffmpeg_dir = get_bundled_ffmpeg_dir()
-
-        if opts.get("use_archive"):
+        clip = opts.get("clip_range")
+        if clip is None and opts.get("use_archive"):
             _archive_path, migrated = migrate_download_archive(output_folder)
             if migrated:
                 self.ui_queue.put((
@@ -6029,6 +6350,33 @@ class VRKADownloader:
                             opts.pop("resolved_media_headers", None)
                             opts.pop("resolved_media_title", None)
                 raise recovery_error
+
+        if clip is not None:
+            task.output_path = ""
+            execute_with_recovery()
+            if not task.output_path or not os.path.isfile(task.output_path):
+                raise ValueError(
+                    "No clip was saved. Use a single, non-live video link and check that "
+                    "the end time is within the video."
+                )
+            return
+
+        trim_enabled = opts.get("trim_enabled")
+        if trim_enabled is False:
+            wants_trim = False
+            start_sec = None
+            end_sec = None
+        elif trim_enabled is True:
+            start_sec = parse_time_to_seconds(opts.get("start_time", ""))
+            end_sec = parse_time_to_seconds(opts.get("end_time", ""))
+            wants_trim = (start_sec is not None and start_sec > 0) or (end_sec is not None and end_sec > 0) or (start_sec is not None and end_sec is not None and start_sec < end_sec)
+        else:
+            # Legacy/test callers without explicit trim_enabled boolean
+            start_sec = parse_time_to_seconds(opts.get("start_time", ""))
+            end_sec = parse_time_to_seconds(opts.get("end_time", ""))
+            wants_trim = (start_sec is not None and start_sec > 0) or (end_sec is not None and end_sec > 0)
+        ffmpeg_dir = get_bundled_ffmpeg_dir()
+
         requested_height = (
             QUALITY_MAP.get(opts.get("quality")) if task.mode == "video" else None
         )
@@ -6172,7 +6520,7 @@ class VRKADownloader:
         end_display = end_sec if end_sec is not None else "end"
         self.ui_queue.put(("log", f"[{task.title or task.url}] Trimming locally: {start_sec}s to {end_display}"))
 
-        creation_kwargs = {}
+        creation_kwargs = {"start_new_session": True} if IS_MACOS else {}
         if os.name == "nt":
             creation_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
 

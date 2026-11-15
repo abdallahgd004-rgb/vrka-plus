@@ -221,9 +221,21 @@ ScrollView {
             }
         }
 
+        VCard {
+            Layout.fillWidth: true
+            visible: Qt.platform.os === "osx"
+            headerTitle: "Bundled Components"
+            headerSubtitle: "Install a newer VRKA disk image to update the app and its tools."
+            Label {
+                text: "yt-dlp " + Operational.updaterCurrentVersion
+                color: Theme.text
+            }
+        }
+
         // Section 3: Subsystems & Components
         VCard {
             Layout.fillWidth: true
+            visible: Qt.platform.os !== "osx"
             headerTitle: "Subsystems & Components"
             headerSubtitle: "Core downloader engine binaries and passive media detection sensors"
             headerIcon: Qt.resolvedUrl("../../../assets/branding/v2icons/gear-accent-32.png")
@@ -808,7 +820,7 @@ ScrollView {
             Layout.fillWidth: true
             headerTitle: "Subtitles & Captions"
             headerSubtitle: "Subtitle language filters and embedding rules"
-            headerIcon: Qt.resolvedUrl("../../../assets/branding/v2icons/subtitles-accent-32.png")
+            headerIcon: Qt.resolvedUrl("../../../assets/branding/v2icons/captions-accent-32.png")
 
             ColumnLayout {
                 Layout.fillWidth: true
@@ -1083,7 +1095,9 @@ ScrollView {
         VCard {
             Layout.fillWidth: true
             headerTitle: "Browser Fallback Subsystem & Privacy"
-            headerSubtitle: "Isolated WebView2 stream inspection, uBlock Origin Lite, and session purge"
+            headerSubtitle: Qt.platform.os === "osx"
+                ? "Isolated Chromium stream inspection with uBlock Origin Lite"
+                : "Isolated WebView2 stream inspection, uBlock Origin Lite, and session purge"
             headerIcon: Qt.resolvedUrl("../../../assets/branding/v2icons/lock-accent-32.png")
 
             ColumnLayout {
@@ -1104,6 +1118,7 @@ ScrollView {
                     }
 
                     VSecondaryButton {
+                        visible: Qt.platform.os !== "osx"
                         text: "Clear Active Session"
                         Layout.preferredHeight: 36
                         onClicked: Operational.clearBrowserSession()
@@ -1112,7 +1127,7 @@ ScrollView {
 
                 Label {
                     Layout.fillWidth: true
-                    text: "Clearing browser session data purges WebView2 cookies, cache, and DOM storage without deleting your download history, queued tasks, or application settings."
+                    text: "Clearing browser session data purges browser cookies, cache, and DOM storage without deleting your download history, queued tasks, or application settings."
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.smallSize
                     color: Theme.textDim
@@ -1225,6 +1240,7 @@ ScrollView {
         // Section 11: VRKA Application Updates (Placed Near Bottom, Immediately Above About VRKA)
         VCard {
             Layout.fillWidth: true
+            visible: Qt.platform.os !== "osx"
             headerTitle: "VRKA Application Updates"
             headerSubtitle: "Official release information and update status"
             headerIcon: Qt.resolvedUrl("../../../assets/branding/v2icons/gear-accent-32.png")

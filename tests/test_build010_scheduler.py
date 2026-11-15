@@ -76,6 +76,20 @@ class PersistentSchedulerTests(unittest.TestCase):
             finally:
                 self.assertTrue(scheduler.shutdown())
 
+    def test_moved_queued_tasks_keep_new_order_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tasks.json"
+            scheduler = TaskScheduler(TaskStore(path), lambda *_: None, auto_start=False)
+            scheduler.submit(spec(TASK_A, "a"))
+            scheduler.submit(spec(TASK_B, "b"))
+            self.assertEqual(scheduler.move_queued(TASK_B, -1), TASK_A)
+            self.assertTrue(scheduler.shutdown())
+            recovered = TaskScheduler(TaskStore(path), lambda *_: None, auto_start=False)
+            try:
+                self.assertEqual([r.task_id for r in recovered.records()], [TASK_B, TASK_A])
+            finally:
+                self.assertTrue(recovered.shutdown())
+
     def test_pending_tasks_survive_restart_in_original_order(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "tasks.json"

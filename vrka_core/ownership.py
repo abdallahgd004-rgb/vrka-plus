@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import signal
+import sys
 import subprocess
 import threading
 from collections import defaultdict
@@ -32,6 +34,20 @@ def terminate_process_tree(process: ProcessLike) -> None:
             check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        return
+    try:
+        own_group = sys.platform == "darwin" and os.getpgid(pid) == pid
+    except ProcessLookupError:
+        return
+    if own_group:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+            process.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            os.killpg(pid, signal.SIGKILL)
+            process.wait(timeout=2.0)
+        except ProcessLookupError:
+            pass
         return
     process.terminate()
     try:

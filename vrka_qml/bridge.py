@@ -40,6 +40,7 @@ class PresentationBridge(QObject):
     # The bridge cannot read persisted history itself; the app layer serves
     # entries into HistoryListModel when this fires (mirrors history_refresh).
     historyRefreshRequested = Signal()
+    taskCompleted = Signal(str, str)
     taskCountChanged = Signal()
     logLineCountChanged = Signal()
     logTextChanged = Signal()
@@ -250,6 +251,12 @@ class PresentationBridge(QObject):
             latest_progress[str(message[1])] = float(message[2])
         elif kind == "task_status":
             latest_status[str(message[1])] = str(message[2])
+        elif kind == "task_settled":
+            self.taskCompleted.emit(str(message[1]), str(message[2]))
+        elif kind == "task_output":
+            self.tasks.upsert(str(message[1]), output_path=str(message[2]))
+        elif kind == "task_error":
+            self.tasks.upsert(str(message[1]), error=str(message[2]))
         elif kind == "task_metrics":
             latest_metrics[str(message[1])] = (str(message[2]), str(message[3]),
                                                  str(message[4]))

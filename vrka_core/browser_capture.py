@@ -99,13 +99,14 @@ class MediaBodyCapture:
             status = int(response.StatusCode)
             headers = {}
             for pair in response.Headers:
-                headers[str(pair.Key)] = str(pair.Value)
-            content_type = headers.get("Content-Type", "")
-            if classify(url, content_type) == "other":
+                headers[str(pair.Key).lower()] = str(pair.Value)
+            content_type = headers.get("content-type", "")
+            is_dash_manifest = "dash+xml" in content_type.lower() or url.split("?")[0].lower().endswith(".mpd")
+            if classify(url, content_type) == "other" and not is_dash_manifest:
                 return
             if status not in (200, 206):
                 if status in (301, 302, 303, 307, 308):
-                    location = headers.get("Location", "")
+                    location = headers.get("location", "")
                     if location:
                         with self._lock:
                             self.state["redirects"][url.split("?")[0]] = location
@@ -123,8 +124,8 @@ class MediaBodyCapture:
             content_task = response.GetContentAsync()
             request_header_names = [
                 str(pair.Key) for pair in request.Headers]
-            self._work.put((url, status, content_type, content_task,
-                            request_header_names, time.time()))
+            self._work.put((url, status, content_type, headers.get("content-range", ""),
+                            content_task, request_header_names, time.time()))
         except Exception as exc:  # noqa: BLE001
             with self._lock:
                 if len(self.state["errors"]) < 20:
@@ -136,14 +137,14 @@ class MediaBodyCapture:
             item = self._work.get()
             if item is None:
                 return
-            url, status, content_type, content_task, header_names, started = item
+            url, status, content_type, content_range, content_task, header_names, started = item
             try:
                 from System.IO import MemoryStream  # pythonnet; helper only
                 deadline = time.time() + 60
                 while not content_task.IsCompleted and time.time() < deadline:
                     time.sleep(0.005)
                 if content_task.IsFaulted or not content_task.IsCompleted:
-                    return
+                    continue
                 stream = content_task.Result
                 # Lab-proven read pattern: pythonnet marshals a COPY of a
                 # Python bytearray into Stream.Read, so reads into Python
@@ -154,7 +155,7 @@ class MediaBodyCapture:
                 data = bytes(sink.ToArray())
                 copied = len(data)
                 if copied <= 0:
-                    return
+                    continue
                 digest = hashlib.sha256(
                     f"{url}|{started}".encode()).hexdigest()[:20]
                 target = self.objects_dir / f"obj-{digest}"
@@ -166,6 +167,7 @@ class MediaBodyCapture:
                         "url": url,
                         "status": status,
                         "content_type": content_type,
+                        "content_range": content_range,
                         "bytes": copied,
                         "object": target.name,
                         "request_header_names": header_names,

@@ -119,6 +119,21 @@ class TaskListModel(QAbstractListModel):
             self.dataChanged.emit(index, index, changed)
         return row, changed
 
+    def move_before_or_after(self, task_id: str, other_id: str, direction: int) -> bool:
+        source = self._row_by_id.get(task_id, -1)
+        target = self._row_by_id.get(other_id, -1)
+        if source < 0 or target < 0 or source == target:
+            return False
+        destination = target if direction < 0 else target + 1
+        if not self.beginMoveRows(QModelIndex(), source, source, QModelIndex(), destination):
+            return False
+        row = self._rows.pop(source)
+        insertion = target if direction < 0 else target
+        self._rows.insert(insertion, row)
+        self._row_by_id = {r["task_id"]: i for i, r in enumerate(self._rows)}
+        self.endMoveRows()
+        return True
+
     def remove_task(self, task_id: str) -> bool:
         row = self._row_by_id.pop(task_id, None)
         if row is None:

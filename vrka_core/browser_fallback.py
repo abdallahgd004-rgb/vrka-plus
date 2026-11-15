@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -164,6 +165,18 @@ class JsonFileBrowserEpisode:
                 str(payload.get("error") if isinstance(payload, Mapping)
                     else "Invalid browser capture")
             )
+        if sys.platform == "darwin":
+            capture = payload.get("media_capture") or {}
+            if capture:
+                profile = self.result_path.with_suffix(".profile")
+                expected = profile.resolve() / "media"
+                if profile.is_symlink() or Path(str(capture.get("objects_dir", ""))).resolve() != expected:
+                    raise BrowserFallbackError("Invalid browser capture directory")
+                for item in capture.get("objects", ()):
+                    name = str(item.get("object", ""))
+                    if (not name.startswith("obj-") or not name[4:].isdigit()
+                            or (expected / name).is_symlink()):
+                        raise BrowserFallbackError("Invalid browser capture object")
         if payload.get("manual_closed"):
             raise BrowserFallbackError("Protected browser closed before validated handoff")
         return payload
@@ -257,7 +270,7 @@ class SubprocessBrowserLauncher:
         process = subprocess.Popen(
             list(self.command_factory(record, result_path)),
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            text=True, encoding="utf-8",
+            text=True, encoding="utf-8", start_new_session=sys.platform == "darwin",
         )
         release = context.own_process(process)
         return JsonFileBrowserEpisode(
@@ -406,7 +419,8 @@ class ProtectedBrowserFallback:
             context.transition(DownloadState.HANDOFF_PREPARING,
                                message="Preparing secure media handoff")
             bundle = self._bundle(record.task_id, record.spec.url, candidate, payload, records)
-            if int(getattr(bundle, "observed_status", 0) or 0) == 200:
+            observed_status = int(getattr(bundle, "observed_status", 0) or 0)
+            if observed_status in (200, 206):
                 browser_fetch_credit_seen = True
             context.transition(DownloadState.HANDOFF_VALIDATING,
                                message="Validating downloader transfer start")

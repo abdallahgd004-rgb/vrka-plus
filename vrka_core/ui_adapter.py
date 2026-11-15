@@ -17,7 +17,7 @@ from .tasks import TaskRecord, TaskSpec
 
 _ACTIVE_STATES = frozenset({
     state for state in DownloadState
-    if state not in {DownloadState.QUEUED, DownloadState.COMPLETED,
+    if state not in {DownloadState.QUEUED, DownloadState.PAUSED, DownloadState.COMPLETED,
                      DownloadState.FAILED, DownloadState.CANCELLED}
 })
 
@@ -89,8 +89,9 @@ class Build008TaskAdapter:
     def remove(self, task_id: str) -> bool:
         """User-requested Queue removal: drop the durable record as well."""
         dropped = bool(self.scheduler.forget(task_id))
-        with self._lock:
-            self._tasks.pop(task_id, None)
+        if dropped:
+            with self._lock:
+                self._tasks.pop(task_id, None)
         return dropped
 
     def clear_finished(self) -> int:
@@ -109,6 +110,12 @@ class Build008TaskAdapter:
 
     def cancel(self, task_id: str) -> bool:
         return self.scheduler.cancel(task_id)
+
+    def pause(self, task_id: str) -> bool:
+        return self.scheduler.pause(task_id)
+
+    def resume(self, task_id: str) -> bool:
+        return self.scheduler.resume(task_id)
 
     def retry(self, task_id: str) -> bool:
         """Preserve the build008 Retry affordance on the same logical task."""
@@ -166,7 +173,18 @@ class Build008TaskAdapter:
                 self.ui_queue.put(("log", "Protected browser activity was filtered safely."))
             return
         state = DownloadState(str(event.data.get("state")))
-        if state == DownloadState.COMPLETED:
+        if state == DownloadState.PAUSED:
+            task.status = "paused"
+            task.stage = "Paused"
+            task.speed = task.eta = ""
+            self.ui_queue.put(("task_metrics", task.id, "Paused", "", ""))
+            self.ui_queue.put(("task_status", task.id, "paused"))
+        elif state == DownloadState.QUEUED:
+            task.status = "queued"
+            task.stage = "Waiting"
+            self.ui_queue.put(("task_metrics", task.id, "Waiting", "", ""))
+            self.ui_queue.put(("task_status", task.id, "queued"))
+        elif state == DownloadState.COMPLETED:
             task.status = "completed"
             task.progress = 1.0
             task.stage = "Completed"
@@ -174,6 +192,7 @@ class Build008TaskAdapter:
             task.eta = ""
             self.ui_queue.put(("task_progress", task.id, 1.0))
             self.ui_queue.put(("task_metrics", task.id, "Completed", "", ""))
+            self.ui_queue.put(("task_output", task.id, task.output_path or task.options.get("output_folder", "")))
             self.ui_queue.put(("task_status", task.id, "completed"))
             self._emit_history_once(task)
         elif state == DownloadState.CANCELLED:
@@ -182,6 +201,7 @@ class Build008TaskAdapter:
         elif state == DownloadState.FAILED:
             task.status = "error"
             task.error = task.error or event.message
+            self.ui_queue.put(("task_error", task.id, task.error))
             self.ui_queue.put(("task_status", task.id, "error"))
         elif state in _ACTIVE_STATES:
             task.status = "downloading"
@@ -191,6 +211,8 @@ class Build008TaskAdapter:
         elif state == DownloadState.QUEUED:
             task.status = "queued"
             self.ui_queue.put(("task_status", task.id, "queued"))
+        if state in {DownloadState.COMPLETED, DownloadState.FAILED, DownloadState.CANCELLED}:
+            self.ui_queue.put(("task_settled", task.id, task.output_path or task.options.get("output_folder", "")))
 
     def _emit_history_once(self, task: Any) -> None:
         with self._lock:

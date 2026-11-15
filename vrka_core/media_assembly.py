@@ -16,6 +16,7 @@ Pure file/byte logic: no WebView2, no network, fully deterministic.
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 
 from .candidates import _SEGMENT_INIT_RE
@@ -106,6 +107,40 @@ def assemble(manifest: list[dict], objects_dir: Path, out_path: Path,
     return _assemble_from_observation_order(segments, objects_dir, out_path)
 
 
+
+def assemble_direct_capture(manifest, objects_dir: Path, out_path: Path, url: str) -> dict:
+    """Reconstruct one direct resource from a complete response or byte ranges."""
+    matches = [entry for entry in manifest if entry.get("url") == url]
+    complete = next((entry for entry in reversed(matches) if entry.get("status") == 200), None)
+    if complete:
+        _concat([objects_dir / complete["object"]], out_path)
+        return {"assembled": True, "mode": "direct"}
+
+    ranges = []
+    for entry in matches:
+        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", entry.get("content_range", ""))
+        if match:
+            start, end, total = map(int, match.groups())
+            if 0 <= start <= end < total and entry["bytes"] == end - start + 1:
+                ranges.append((start, end, total, entry["object"]))
+
+    next_byte = 0
+    expected_total = ranges[0][2] if ranges else 0
+    with out_path.open("wb") as output:
+        for start, end, total, name in sorted(ranges):
+            if total != expected_total or end < next_byte:
+                continue
+            if start > next_byte:
+                break
+            with (objects_dir / name).open("rb") as part:
+                part.seek(next_byte - start)
+                shutil.copyfileobj(part, output, length=1024 * 1024)
+            next_byte = end + 1
+    if next_byte and next_byte == expected_total:
+        return {"assembled": True, "mode": "direct"}
+    out_path.unlink(missing_ok=True)
+    return {"assembled": False, "reason": "The browser captured only part of the requested resource"}
+
 def _assemble_from_playlist(variant, manifest, segments, objects_dir, out_path,
                             redirect_map) -> dict:
     try:
@@ -179,9 +214,7 @@ def _assemble_from_observation_order(segments, objects_dir, out_path) -> dict:
             if inits:
                 break
     ordered = inits + fragments
-    with open(out_path, "wb") as handle:
-        for entry in ordered:
-            handle.write((objects_dir / entry["object"]).read_bytes())
+    _concat([objects_dir / entry["object"] for entry in ordered], out_path)
     lineage_counts = {
         name: {"segments": len(entries), "bytes": sum(e["bytes"] for e in entries)}
         for name, entries in sorted(groups.items())
@@ -195,7 +228,8 @@ def _assemble_from_observation_order(segments, objects_dir, out_path) -> dict:
 def _concat(parts: list[Path], out_path: Path) -> None:
     with open(out_path, "wb") as handle:
         for part in parts:
-            handle.write(part.read_bytes())
+            with part.open("rb") as source:
+                shutil.copyfileobj(source, handle, length=1024 * 1024)
 
 
 _EXTINF_RE = re.compile(r"#EXTINF:([\d.]+)")
@@ -271,3 +305,81 @@ def playlist_coverage(manifest: list[dict], objects_dir: Path) -> dict:
         "segment_times": [seg["time"] for seg in expected],
         "discontinuities": "#EXT-X-DISCONTINUITY" in text,
     }
+
+
+def assemble_dash_tracks(manifest, objects_dir: Path, output_dir: Path, url: str) -> dict:
+    """Reconstruct complete representations of a static single-period DASH MPD."""
+    import xml.etree.ElementTree as ET
+    from urllib.parse import urljoin
+
+    entries = {item["url"]: item for item in manifest if item.get("status") == 200}
+    mpd = entries.get(url)
+    if not mpd or mpd["bytes"] > 2 * 1024 * 1024:
+        return {}
+    root = ET.parse(objects_dir / mpd["object"]).getroot()
+    namespace = root.tag.partition("}")[0] + "}" if "}" in root.tag else ""
+
+    def tag(name):
+        return f"{namespace}{name}"
+
+    def base(parent, element):
+        return urljoin(parent, element.findtext(tag("BaseURL"), default="").strip())
+
+    def substitute(pattern, values):
+        def replace(match):
+            name, width = match.groups()
+            value = values[name]
+            return str(value).zfill(int(width)) if width else str(value)
+        return re.sub(r"\$(RepresentationID|Number|Time|Bandwidth)(?:%0(\d{1,2})d)?\$", replace, pattern)
+
+    periods = root.findall(tag("Period"))
+    if root.get("type", "static") != "static" or len(periods) != 1:
+        return {}
+    if any(element.tag == tag("ContentProtection") for element in root.iter()):
+        raise ValueError("The DASH manifest declares protected media.")
+
+    period = periods[0]
+    variants = {"video": [], "audio": []}
+    for adaptation in period.findall(tag("AdaptationSet")):
+        inherited = adaptation.find(tag("SegmentTemplate"))
+        for rep in adaptation.findall(tag("Representation")):
+            kind = rep.get("mimeType", adaptation.get("mimeType", "")).split("/")[0]
+            kind = kind or adaptation.get("contentType", "")
+            if kind not in variants:
+                continue
+            representation_base = base(base(base(base(url, root), period), adaptation), rep)
+            template = rep.find(tag("SegmentTemplate"))
+            if template is None:
+                template = inherited
+            if template is None:
+                continue
+            options = {**(inherited.attrib if inherited is not None else {}), **template.attrib}
+            timeline = template.find(tag("SegmentTimeline"))
+            if timeline is None and inherited is not None:
+                timeline = inherited.find(tag("SegmentTimeline"))
+            if timeline is None or not options.get("initialization") or not options.get("media"):
+                continue
+            values = {"RepresentationID": rep.get("id", ""), "Bandwidth": rep.get("bandwidth", ""),
+                      "Number": int(options.get("startNumber", 1)), "Time": 0}
+            sequence = [urljoin(representation_base, substitute(options["initialization"], values))]
+            for segment in timeline.findall(tag("S")):
+                repeat = int(segment.get("r", 0))
+                duration = int(segment.get("d", 0))
+                if repeat < 0 or duration <= 0 or len(sequence) + repeat >= 4000:
+                    sequence = []
+                    break
+                values["Time"] = int(segment.get("t", values["Time"]))
+                for _ in range(repeat + 1):
+                    sequence.append(urljoin(representation_base, substitute(options["media"], values)))
+                    values["Time"] += duration
+                    values["Number"] += 1
+            if len(sequence) >= 2 and all(part in entries for part in sequence):
+                variants[kind].append((int(rep.get("bandwidth", 0)), sequence))
+    tracks = {}
+    for kind, choices in variants.items():
+        if choices:
+            _, sequence = max(choices, key=lambda choice: choice[0])
+            output = output_dir / f"dash-{kind}.mp4"
+            _concat([objects_dir / entries[part]["object"] for part in sequence], output)
+            tracks[kind] = output
+    return tracks

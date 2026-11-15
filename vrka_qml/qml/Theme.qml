@@ -10,7 +10,7 @@ QtObject {
 
     // Dynamic Typography Preference (VRKA Space Mono vs System Font)
     readonly property string fontFamily: (typeof Settings !== "undefined" && Settings && Settings.fontFamilyMode === "system")
-                                         ? "Segoe UI Variable, Segoe UI, -apple-system, sans-serif"
+                                         ? (Qt.platform.os === "osx" ? Qt.application.font.family : "Segoe UI")
                                          : "Space Mono"
 
     // Exact Authoritative VRKA Semantic Colors & AMOLED Surfaces
