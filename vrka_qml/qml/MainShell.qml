@@ -85,7 +85,8 @@ ApplicationWindow {
                 anchors.topMargin: 8
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 12
-                width: Theme.sidebarWidth
+                visible: false
+                width: 0
                 radius: Theme.sidebarRadius
                 color: Theme.sidebarBg
                 border.width: 1
@@ -425,8 +426,8 @@ ApplicationWindow {
             // Main Content Canvas Area
             Item {
                 id: mainCanvas
-                anchors.left: sidebar.right
-                anchors.leftMargin: 12
+                anchors.left: parent.left
+                anchors.leftMargin: 16
                 anchors.right: parent.right
                 anchors.rightMargin: 12
                 anchors.top: parent.top
@@ -434,16 +435,37 @@ ApplicationWindow {
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 12
 
-                StackLayout {
-                    id: pageStack
+                ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 12
-                    currentIndex: shell.currentPageIndex
-
-                    DownloadPage { id: downloadView }
-                    QueuePage { id: queueView }
-                    HistoryPage { id: historyView }
-                    SettingsPage { id: settingsView }
+                    spacing: 8
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: ["Download", "Queue", "History", "Settings", "Advanced"]
+                            delegate: VSecondaryButton {
+                                required property int index
+                                required property string modelData
+                                text: modelData
+                                highlighted: shell.currentPageIndex === index
+                                onClicked: shell.currentPageIndex = index
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                        VSecondaryButton { text: Theme.isLight ? "Dark" : "Light"; onClicked: Theme.mode = Theme.isLight ? "dark" : "light" }
+                    }
+                    StackLayout {
+                        id: pageStack
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        currentIndex: shell.currentPageIndex
+                        QuickDownloadPage { id: quickView }
+                        QueuePage { id: queueView }
+                        HistoryPage { id: historyView }
+                        SettingsPage { id: settingsView }
+                        DownloadPage { id: downloadView }
+                    }
                 }
             }
         }

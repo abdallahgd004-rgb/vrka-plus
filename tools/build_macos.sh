@@ -3,9 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 build="$root/build/macos"
+dist="${VRKA_MACOS_DIST:-$root/dist/macos}"
 downloads="$build/downloads"
 python="$build/venv/bin/python"
-mkdir -p "$downloads" "$build/python" "$root/dist/macos"
+mkdir -p "$downloads" "$build/python" "$dist"
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]
 
 fetch() {
@@ -52,8 +53,8 @@ done
 "$python" -c 'from PIL import Image; Image.open("assets/branding/vrka-plus-1024.png").save("build/macos/vrka.icns", format="ICNS")'
 
 export PYINSTALLER_CONFIG_DIR="$build/pyinstaller-cache"
-"$python" -m PyInstaller --noconfirm --workpath "$build/pyinstaller" --distpath dist/macos VRKA-macOS.spec
-app="$root/dist/macos/VRKA Plus.app"
+"$python" -m PyInstaller --noconfirm --workpath "$build/pyinstaller" --distpath "$dist" VRKA-macOS.spec
+app="$dist/VRKA Plus.app"
 chrome_app="${chromium%/Contents/MacOS/*}"
 bundled_chrome="$app/Contents/Frameworks/${chrome_app##*/}"
 ditto "$chrome_app" "$bundled_chrome"
@@ -75,8 +76,8 @@ staging="$(mktemp -d "$build/dmg.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 ditto "$app" "$staging/VRKA Plus.app"
 ln -sfn /Applications "$staging/Applications"
-hdiutil create -ov -format UDZO -volname 'VRKA Plus' -srcfolder "$staging" "dist/macos/$image"
-(cd dist/macos && shasum -a 256 "$image" > "$image.sha256")
+hdiutil create -ov -format UDZO -volname 'VRKA Plus' -srcfolder "$staging" "$dist/$image"
+(cd "$dist" && shasum -a 256 "$image" > "$image.sha256")
 {
     git rev-parse HEAD
     git status --short
@@ -87,4 +88,4 @@ hdiutil create -ov -format UDZO -volname 'VRKA Plus' -srcfolder "$staging" "dist
     "$app/Contents/Frameworks/deno_bin/deno" --version
     echo "Chromium: ${chromium_dir##*/}"
     cat tools/macos-runtime.sha256
-} > dist/macos/build-manifest.txt
+} > "$dist/build-manifest.txt"

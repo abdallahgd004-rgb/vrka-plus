@@ -5,23 +5,23 @@ import QtQuick
 QtObject {
     id: root
 
-    property string mode: "dark"
+    property string mode: "light"
     readonly property bool isLight: mode === "light"
 
     // Dynamic Typography Preference (VRKA Space Mono vs System Font)
     readonly property string fontFamily: (typeof Settings !== "undefined" && Settings && Settings.fontFamilyMode === "system")
                                          ? (Qt.platform.os === "osx" ? Qt.application.font.family : "Segoe UI")
-                                         : "Space Mono"
+                                         : (Qt.platform.os === "osx" ? Qt.application.font.family : "Segoe UI")
 
     // Exact Authoritative VRKA Semantic Colors & AMOLED Surfaces
-    readonly property color bg:              isLight ? "#F8F8F8" : "#000000"
+    readonly property color bg:              isLight ? "#DCEEFF" : "#000000"
     readonly property color sidebar:         isLight ? "#EDEDED" : "#070707"
-    readonly property color card:            isLight ? "#FFFFFF" : "#070707"
-    readonly property color cardAlt:         isLight ? "#F2F2F2" : "#0E0E0E"
-    readonly property color surfaceElevated: isLight ? "#E6E6E6" : "#141414"
+    readonly property color card:            isLight ? "#EAF6FF" : "#070707"
+    readonly property color cardAlt:         isLight ? "#F4FAFF" : "#0E0E0E"
+    readonly property color surfaceElevated: isLight ? "#C6DCEB" : "#141414"
     readonly property color surfaceHover:    isLight ? "#DCDCDC" : "#1B1B1B"
-    readonly property color border:          isLight ? "#DFDFDF" : "#161616"
-    readonly property color borderStrong:    isLight ? "#C8C8C8" : "#262626"
+    readonly property color border:          isLight ? "#CEE4F1" : "#161616"
+    readonly property color borderStrong:    isLight ? "#B8D6E8" : "#262626"
 
     // Subtle Translucent / Frosted Material Tokens (Material 0 - 4 & Neutral Frosted Glass)
     readonly property color material0: bg
@@ -41,23 +41,23 @@ QtObject {
     readonly property color sidebarGlassBottom: isLight ? "#EDEDED" : "#0A0A0A"
     readonly property int   sidebarRadius:      12
     
-    readonly property color titleBarBg:     isLight ? "#F8F8F8" : "#000000"
-    readonly property color titleBarBorder: isLight ? "#DFDFDF" : "transparent"
+    readonly property color titleBarBg:     isLight ? "#DCEEFF" : "#000000"
+    readonly property color titleBarBorder: isLight ? "#CEE4F1" : "transparent"
 
     // VRKA Signature Accent (Refined purple strictly for active controls, badges, and primary buttons)
-    readonly property color accent:          "#8140DC"
-    readonly property color accentHover:     "#9255E5"
-    readonly property color accentPressed:   "#6E31C3"
-    readonly property color accentSoft:      isLight ? "#EEE6FC" : "#180D24"
-    readonly property color accentSoftHover: isLight ? "#E4D5FA" : "#241236"
-    readonly property color focusRing:       "#9255E5"
+    readonly property color accent:          "#00B6CE"
+    readonly property color accentHover:     "#14C6DC"
+    readonly property color accentPressed:   "#009CAF"
+    readonly property color accentSoft:      isLight ? "#D5F4FA" : "#180D24"
+    readonly property color accentSoftHover: isLight ? "#BCEBF4" : "#241236"
+    readonly property color focusRing:       "#14C6DC"
 
     // Text hierarchy
-    readonly property color text:         isLight ? "#111116" : "#FAF9FC"
-    readonly property color textMuted:    isLight ? "#454350" : "#C8C4CF"
-    readonly property color textDim:      isLight ? "#6A6778" : "#9893A4"
+    readonly property color text:         isLight ? "#102B43" : "#FAF9FC"
+    readonly property color textMuted:    isLight ? "#345875" : "#C8C4CF"
+    readonly property color textDim:      isLight ? "#557B95" : "#9893A4"
     readonly property color textDisabled: isLight ? "#9894A6" : "#686472"
-    readonly property color textOnAccent: "#FFFFFF"
+    readonly property color textOnAccent: "#EAF6FF"
 
     // Status Semantics
     readonly property color success:      isLight ? "#16A34A" : "#2BCB77"

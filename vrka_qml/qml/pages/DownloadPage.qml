@@ -97,6 +97,14 @@ ScrollView {
         Controller.submitDownload(rawUrl, opts);
     }
 
+    function submitQuick(url, mode, qualityIndex) {
+        urlInputInner.text = url.trim();
+        modeSegment.selectedIndex = mode;
+        if (mode === 1) audioFormatCombo.currentIndex = qualityIndex;
+        else qualityCombo.currentIndex = qualityIndex;
+        submit();
+    }
+
     function submit() {
         var rawUrl = urlInputInner.text.trim();
         if (rawUrl === "") {
@@ -397,7 +405,7 @@ ScrollView {
             urlInputInner.text = "";
             downloadScroll.errorText = "";
             downloadScroll.infoText = "";
-            shell.currentPageIndex = 1;
+            shell.currentPageIndex = 0;
         }
         function onSubmissionFailed(title, message) {
             downloadScroll.errorText = title + ": " + message;
