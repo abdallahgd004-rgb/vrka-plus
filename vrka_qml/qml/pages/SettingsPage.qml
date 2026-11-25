@@ -1500,7 +1500,7 @@ ScrollView {
 
                 // Large Wolf Logo (Vertically centered, inset from right edge)
                 Image {
-                    source: Qt.resolvedUrl("../../../assets/branding/vrka-wolf-256.png")
+                    source: Qt.resolvedUrl("../../../assets/branding/vrka-plus-256.png")
                     Layout.preferredWidth: 80
                     Layout.preferredHeight: 80
                     Layout.alignment: Qt.AlignVCenter

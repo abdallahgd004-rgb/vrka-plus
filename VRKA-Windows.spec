@@ -11,9 +11,9 @@ datas = []
 # The full branding folder previously included ~2 MB of unused sources:
 # canonical PNG, contact sheet, 1024/512 variants, icns, and all *-48.png icons.
 branding_dir = project_dir / "assets" / "branding"
-datas.append((str(branding_dir / "vrka.ico"), "assets/branding"))
-datas.append((str(branding_dir / "vrka-wolf-256.png"), "assets/branding"))
-datas.append((str(branding_dir / "vrka-wolf-16.png"), "assets/branding"))
+datas.append((str(branding_dir / "vrka-plus.ico"), "assets/branding"))
+datas.append((str(branding_dir / "vrka-plus-256.png"), "assets/branding"))
+datas.append((str(branding_dir / "vrka-plus-16.png"), "assets/branding"))
 for _p in (branding_dir / "nav").glob("*-32.png"):
     datas.append((str(_p), "assets/branding/nav"))
 for _p in (branding_dir / "v2icons").glob("*-32.png"):
@@ -143,6 +143,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=[str(project_dir / "assets" / "branding" / "vrka.ico")],
+    icon=[str(project_dir / "assets" / "branding" / "vrka-plus.ico")],
     version=str(project_dir / "version_info.txt"),
 )

@@ -149,7 +149,7 @@ Item {
 
                     Image {
                         Layout.alignment: Qt.AlignHCenter
-                        source: Qt.resolvedUrl("../../../assets/branding/vrka-wolf-256.png")
+                        source: Qt.resolvedUrl("../../../assets/branding/vrka-plus-256.png")
                         Layout.preferredWidth: 42
                         Layout.preferredHeight: 42
                         fillMode: Image.PreserveAspectFit

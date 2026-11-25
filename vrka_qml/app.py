@@ -117,9 +117,9 @@ def main(argv: list[str] | None = None) -> int:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VRKA.Downloader")
     except Exception:
         pass
-    # Window / taskbar icon — same VRKA wolf used for packaged EXE (vrka.ico)
+    # Window / taskbar icon — same VRKA wolf used for packaged EXE (vrka-plus.ico)
     try:
-        app.setWindowIcon(QIcon(str(PROJECT_ROOT / "assets" / "branding" / "vrka.ico")))
+        app.setWindowIcon(QIcon(str(PROJECT_ROOT / "assets" / "branding" / "vrka-plus.ico")))
     except Exception:
         pass
     _load_brand_fonts()
@@ -152,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     notification_timer.setInterval(1500)
     tray = None
     if QSystemTrayIcon.isSystemTrayAvailable():
-        tray = QSystemTrayIcon(QIcon(str(PROJECT_ROOT / "assets" / "branding" / "vrka-wolf-256.png")), app)
+        tray = QSystemTrayIcon(QIcon(str(PROJECT_ROOT / "assets" / "branding" / "vrka-plus-256.png")), app)
         tray.setToolTip("VRKA")
         tray.messageClicked.connect(lambda: queue_ctrl.openFolder(last_download_path["value"]))
         tray.show()

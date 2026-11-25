@@ -110,7 +110,7 @@ ApplicationWindow {
                             spacing: 10
 
                             Image {
-                                source: Qt.resolvedUrl("../../assets/branding/vrka-wolf-256.png")
+                                source: Qt.resolvedUrl("../../assets/branding/vrka-plus-256.png")
                                 Layout.preferredWidth: 42
                                 Layout.preferredHeight: 42
                                 Layout.alignment: Qt.AlignVCenter

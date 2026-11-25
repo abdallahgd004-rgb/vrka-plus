@@ -30,7 +30,7 @@ Rectangle {
                 spacing: 8
 
                 Image {
-                    source: Qt.resolvedUrl("../../../assets/branding/vrka-wolf-16.png")
+                    source: Qt.resolvedUrl("../../../assets/branding/vrka-plus-16.png")
                     Layout.preferredWidth: 16
                     Layout.preferredHeight: 16
                     Layout.alignment: Qt.AlignVCenter

@@ -1,6 +1,7 @@
 <div align="center">
-  <img src="assets/branding/vrka-wolf-256.png" width="96" height="96" alt="VRKA Logo" />
-  <h1>VRKA</h1>
+  <img src="assets/branding/vrka-plus-256.png" width="96" height="96" alt="VRKA Plus Logo" />
+  <h1>VRKA Plus</h1>
+  <p>A fork of VRKA with additional macOS and downloading improvements.</p>
   <p><strong>A modern, lightweight desktop media downloader for Windows.</strong></p>
 
   <p>

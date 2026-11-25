@@ -49,7 +49,7 @@ for binary in "$downloads"/{ffmpeg,ffprobe,deno} "$chromium"; do
     fi
 done
 
-"$python" -c 'from PIL import Image; Image.open("assets/branding/vrka-wolf-1024.png").save("build/macos/vrka.icns", format="ICNS")'
+"$python" -c 'from PIL import Image; Image.open("assets/branding/vrka-plus-1024.png").save("build/macos/vrka.icns", format="ICNS")'
 
 export PYINSTALLER_CONFIG_DIR="$build/pyinstaller-cache"
 "$python" -m PyInstaller --noconfirm --workpath "$build/pyinstaller" --distpath dist/macos VRKA-macOS.spec
