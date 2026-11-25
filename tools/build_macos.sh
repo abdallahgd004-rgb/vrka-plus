@@ -53,7 +53,7 @@ done
 
 export PYINSTALLER_CONFIG_DIR="$build/pyinstaller-cache"
 "$python" -m PyInstaller --noconfirm --workpath "$build/pyinstaller" --distpath dist/macos VRKA-macOS.spec
-app="$root/dist/macos/VRKA.app"
+app="$root/dist/macos/VRKA Plus.app"
 chrome_app="${chromium%/Contents/MacOS/*}"
 bundled_chrome="$app/Contents/Frameworks/${chrome_app##*/}"
 ditto "$chrome_app" "$bundled_chrome"
@@ -70,12 +70,12 @@ done
 
 "$app/Contents/Frameworks/deno_bin/deno" --version
 
-image="VRKA-4.5.3-macos.1-arm64.dmg"
+image="VRKA-Plus-4.5.3-macos-arm64.dmg"
 staging="$(mktemp -d "$build/dmg.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
-ditto "$app" "$staging/VRKA.app"
+ditto "$app" "$staging/VRKA Plus.app"
 ln -sfn /Applications "$staging/Applications"
-hdiutil create -ov -format UDZO -volname VRKA -srcfolder "$staging" "dist/macos/$image"
+hdiutil create -ov -format UDZO -volname 'VRKA Plus' -srcfolder "$staging" "dist/macos/$image"
 (cd dist/macos && shasum -a 256 "$image" > "$image.sha256")
 {
     git rev-parse HEAD

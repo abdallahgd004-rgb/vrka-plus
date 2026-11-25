@@ -39,9 +39,11 @@ executable = EXE(
 )
 collection = COLLECT(executable, analysis.binaries, analysis.datas, name="VRKA", upx=False)
 bundle = BUNDLE(
-    collection, name="VRKA.app", icon=str(runtime / "vrka.icns"),
+    collection, name="VRKA Plus.app", icon=str(runtime / "vrka.icns"),
     bundle_identifier="local.vrka.personal", version="4.5.3",
     info_plist={
+        "CFBundleDisplayName": "VRKA Plus",
+        "CFBundleName": "VRKA Plus",
         "CFBundleVersion": "4.5.3.1",
         "LSMinimumSystemVersion": "14.0",
         "NSHighResolutionCapable": True,

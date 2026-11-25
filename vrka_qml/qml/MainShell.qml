@@ -22,7 +22,7 @@ ApplicationWindow {
     minimumWidth: macOS ? 900 : 1020
     minimumHeight: macOS ? 600 : 700
     visible: true
-    title: "VRKA"
+    title: "VRKA Plus"
     color: (shell.visibility === Window.Maximized || shell.width >= 1900) ? Theme.bg : "transparent"
     flags: Qt.Window | Qt.WindowMinMaxButtonsHint | (macOS ? Qt.WindowTitleHint | Qt.WindowCloseButtonHint : Qt.FramelessWindowHint)
 
