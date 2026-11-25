@@ -1,6 +1,9 @@
 """Unit tests for deterministic quality ranking and format selection."""
 
 import unittest
+from yt_dlp import YoutubeDL
+
+from vrka_downloader import build_video_format
 from vrka_core.quality_ranker import (
     QualityProfile,
     build_ytdlp_format_spec,
@@ -10,6 +13,32 @@ from vrka_core.quality_ranker import (
 
 
 class QualityRankingTests(unittest.TestCase):
+    def test_quicktime_selector_requires_h264_and_aac(self):
+        formats = [
+            {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2"},
+            {"format_id": "251", "ext": "webm", "vcodec": "none", "acodec": "opus"},
+            {"format_id": "18", "ext": "mp4", "vcodec": "avc1.42001e", "acodec": "mp4a.40.2", "height": 360, "fps": 30},
+            {"format_id": "137", "ext": "mp4", "vcodec": "avc1.640028", "acodec": "none", "height": 1080, "fps": 30},
+            {"format_id": "299", "ext": "mp4", "vcodec": "avc1.64002a", "acodec": "none", "height": 1080, "fps": 60},
+            {"format_id": "248", "ext": "mp4", "vcodec": "vp9", "acodec": "none", "height": 1440, "fps": 60},
+        ]
+        for stream in formats:
+            stream["url"] = "https://example.com/" + stream["format_id"]
+        cases = [
+            (1440, formats, ["299+140"]),
+            (1440, formats[:4], ["137+140"]),
+            (720, formats, ["18"]),
+            (1440, [formats[1], formats[-1]], []),
+        ]
+        with YoutubeDL({"quiet": True}) as downloader:
+            for height, streams, expected in cases:
+                with self.subTest(height=height, expected=expected):
+                    select = downloader.build_format_selector(
+                        build_video_format(height, True, quicktime=True)
+                    )
+                    results = select({"formats": streams, "incomplete_formats": False})
+                    self.assertEqual([result["format_id"] for result in results], expected)
+
     def test_high_bitrate_outscores_starved_newer_codec(self):
         """User Rule: Never choose a newer codec merely because it is newer
 

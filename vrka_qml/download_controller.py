@@ -47,7 +47,9 @@ def _normalized_cookie_mode(value):
 DOWNLOAD_OPTION_DEFAULTS = {
     "quality": "Best Available",
     "video_format": "",
+    "quicktime_compatible": app.IS_MACOS,
     "fps60": True,
+    "video_only": False,
     "audio_format": "MP3",
     "mp3_bitrate": "320 kbps",
     "impersonation": "Automatic",
@@ -293,6 +295,8 @@ class DownloadController(QObject):
         try:
             clean_url = app.validate_media_url(url)
             options = dict(options or {})
+            if use_custom and options.get("video_only") is True:
+                raise ValueError("Turn off the custom command to use Video Only.")
             if not use_custom:
                 mode = str(options.get("mode", "video"))
                 if mode not in _DOWNLOAD_PAGE_MODES:
@@ -330,6 +334,7 @@ class DownloadController(QObject):
             if key in merged or key == "mode":
                 merged[str(key)] = value
         merged.pop("mode", None)
+        merged["video_only"] = mode == "video" and merged.get("video_only") is True
         merged["cookie_mode"] = _normalized_cookie_mode(merged.get("cookie_mode", "none"))
 
         if options.get("playlist_items") is not None and use_custom:

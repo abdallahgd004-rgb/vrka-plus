@@ -30,5 +30,5 @@ shiboken6==6.8.3
 typing-extensions==4.16.0
 urllib3==2.8.0
 websockets==17.4
-yt-dlp==2026.8.19
+yt-dlp==2026.11.23
 yt-dlp-ejs==0.8.0

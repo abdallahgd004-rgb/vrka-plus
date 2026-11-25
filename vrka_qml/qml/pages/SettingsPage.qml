@@ -1047,6 +1047,29 @@ ScrollView {
                     Layout.fillWidth: true
                     spacing: 4
 
+                    VCheckBox {
+                        id: quicktimeCompatibleCheck
+                        objectName: "quicktimeCompatibleCheck"
+                        Layout.fillWidth: true
+                        text: "QuickTime-compatible YouTube videos"
+                        checked: Settings.quicktimeCompatible
+                        onToggled: Settings.quicktimeCompatible = checked
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: "Downloads MP4 with H.264 video and AAC audio up to the selected quality. Turn off for access to more resolutions and codecs."
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.smallSize
+                        color: Theme.textDim
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
                     Label {
                         text: "FORMAT SORTING (-S)"
                         font.family: Theme.fontFamily

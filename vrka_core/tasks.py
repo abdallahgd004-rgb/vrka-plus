@@ -108,6 +108,8 @@ class TaskRecord:
     cancellation_requested: bool = False
     terminal_event_emitted: bool = False
     recovery_count: int = 0
+    retry_at: float = 0.0
+    retry_count: int = 0
 
     @classmethod
     def pending(cls, spec: TaskSpec) -> "TaskRecord":
@@ -163,6 +165,8 @@ class TaskRecord:
             "cancellation_requested": self.cancellation_requested,
             "terminal_event_emitted": self.terminal_event_emitted,
             "recovery_count": self.recovery_count,
+            "retry_at": self.retry_at,
+            "retry_count": self.retry_count,
         }
 
     @classmethod
@@ -187,4 +191,6 @@ class TaskRecord:
             cancellation_requested=bool(data.get("cancellation_requested")),
             terminal_event_emitted=bool(data.get("terminal_event_emitted")),
             recovery_count=max(0, int(data.get("recovery_count", 0))),
+            retry_at=max(0.0, float(data.get("retry_at", 0))),
+            retry_count=max(0, int(data.get("retry_count", 0))),
         )

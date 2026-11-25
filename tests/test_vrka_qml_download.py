@@ -20,6 +20,7 @@ import vrka_downloader as app
 from vrka_qml.bridge import PresentationBridge
 from vrka_qml.download_controller import DOWNLOAD_OPTION_DEFAULTS, DownloadController
 from vrka_qml.engine_host import EngineHost
+from vrka_qml.settings_state import SettingsState
 
 _app = None
 
@@ -58,6 +59,43 @@ class ControllerTestBase(unittest.TestCase):
 
 
 class DownloadValidationTests(ControllerTestBase):
+    def test_quicktime_preference_reaches_the_youtube_command(self):
+        url = "https://youtu.be/eViPjJVuN9s"
+        self.engine.load_settings = lambda: {"quality": "1080p (Full HD)"}
+        with patch.object(app, "IS_MACOS", True):
+            settings = SettingsState(self.engine)
+            settings.load()
+        controller = DownloadController(self.engine, settings)
+        self.assertTrue(settings.quicktimeCompatible)
+
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                settings.quicktimeCompatible = enabled
+                self.assertTrue(controller.submitDownload(url, {}))
+                task = self.engine.submitted[-1]
+                with patch.object(app, "resolve_ffmpeg_location", return_value="/opt/homebrew/bin"):
+                    args = app._standard_ytdlp_arguments(task, self.engine.output_folder)
+                self.assertEqual("[QuickTime]" in args[args.index("-o") + 1], enabled)
+                self.assertEqual("avc1" in args[args.index("-f") + 1], enabled)
+
+    def test_video_only_keeps_quality_and_uses_its_own_archive(self):
+        url = "https://youtu.be/eViPjJVuN9s"
+        self.assertTrue(self.controller.submitDownload(url, {
+            "mode": "video", "video_only": True, "quicktime_compatible": True,
+            "quality": "720p (HD)", "use_archive": True,
+        }))
+        task = self.engine.submitted[-1]
+        with patch.object(app, "resolve_ffmpeg_location", return_value="/ffmpeg"):
+            args = app._standard_ytdlp_arguments(task, self.engine.output_folder)
+        selector = args[args.index("-f") + 1]
+        self.assertIn("[height<=?720]", selector)
+        self.assertIn("avc1", selector)
+        self.assertNotIn("+bestaudio", selector)
+        self.assertIn("CopyStream+ffmpeg_o:-an", args)
+        self.assertIn("[Video Only]", args[args.index("-o") + 1])
+        archive = Path(args[args.index("--download-archive") + 1])
+        self.assertEqual(archive.name, "vrka_download_archive_video_only_mp4_quicktime_720.txt")
+
     def test_empty_url_is_rejected(self):
         ok = self.controller.submitDownload("   ", {})
         self.assertFalse(ok)

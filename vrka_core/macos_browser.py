@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from .browser_capture import MAX_OBJECTS, MAX_TOTAL_BYTES
 from .media_assembly import classify
 from .candidates import CandidateKind, media_kind
+from .sharepoint import retry_after_seconds, sharepoint_recording
 
 MAX_STREAMS = 32
 MAX_BUFFERED_BYTES = 32 * 1024 * 1024
@@ -245,6 +246,25 @@ async def browser_session(start_url, result, profile, commands):
     capture = ResponseCapture(profile / "media")
     sequence = 0
     popup_count = 0
+    sharepoint_host = sharepoint_recording(start_url)
+    attachment = None
+    clicked_download = False
+
+    async def save_attachment(download):
+        nonlocal attachment
+        url = urlsplit(download.url)
+        if (attachment or url.scheme != "https" or url.hostname != sharepoint_host
+                or urlsplit(page.url).hostname != sharepoint_host
+                or not download.suggested_filename.lower().endswith(".mp4")):
+            await download.cancel()
+            return
+        attachment = {"status": "running"}
+        try:
+            await download.save_as(str(profile / "stream-recording.mp4"))
+        except Error:
+            attachment = {"status": "failed"}
+        else:
+            attachment = {"status": "complete", "filename": download.suggested_filename}
 
     async def observe(response):
         url = response.url
@@ -283,12 +303,14 @@ async def browser_session(start_url, result, profile, commands):
     async with async_playwright() as playwright:
         context = await playwright.chromium.launch_persistent_context(
             str(profile / "chromium"), channel="chromium", executable_path=executable, headless=False,
-            chromium_sandbox=True, accept_downloads=False,
+            chromium_sandbox=True, accept_downloads=bool(sharepoint_host),
             args=[f"--disable-extensions-except={protection},{observer['dir']}",
                   f"--load-extension={protection},{observer['dir']}"],
         )
         try:
             page = context.pages[0] if context.pages else await context.new_page()
+            if sharepoint_host:
+                page.on("download", save_attachment)
             await context.add_init_script(PLAYER_OBSERVER)
             context.on("response", observe)
             session = await context.new_cdp_session(page)
@@ -340,8 +362,14 @@ async def browser_session(start_url, result, profile, commands):
             if enabled_extensions != {"uBOL", "observer"}:
                 raise RuntimeError("Chromium did not activate both browser extensions")
 
+            navigation_status = None
+            retry_after = None
             try:
-                await page.goto(start_url, wait_until="commit", timeout=25_000)
+                response = await page.goto(start_url, wait_until="commit", timeout=25_000)
+                if response is not None:
+                    navigation_status = response.status
+                    if sharepoint_host and navigation_status == 429:
+                        retry_after = retry_after_seconds(response.headers.get("retry-after"))
             except Error:
                 if page.url == "about:blank":
                     raise
@@ -355,6 +383,20 @@ async def browser_session(start_url, result, profile, commands):
                     return 0
                 if command != "capture":
                     continue
+                if (sharepoint_host and navigation_status != 429
+                        and not clicked_download and not attachment
+                        and urlsplit(page.url).hostname == sharepoint_host):
+                    # The Transcript download is a menu; leave ambiguous pages
+                    # to the user and accept their normal video Download action.
+                    buttons = page.get_by_role("button", name="Download", exact=True)
+                    buttons = buttons.or_(page.get_by_role("link", name="Download", exact=True))
+                    buttons = buttons.and_(page.locator(":not([aria-haspopup])"))
+                    try:
+                        if await buttons.count() == 1 and await buttons.is_enabled(timeout=1500):
+                            await buttons.click(timeout=1500)
+                            clicked_download = True
+                    except Error:
+                        pass
                 sequence += 1
                 frames = await asyncio.gather(*(
                     frame.evaluate("""() => ({
@@ -383,6 +425,9 @@ async def browser_session(start_url, result, profile, commands):
                     "cookies": cookies, "media_candidates": candidates,
                     "drm_detected": capture.drm_detected or any(state["drm"] for state in states),
                     "blocked_popup_count": popup_count, "media_capture": capture.snapshot(),
+                    "stream_attachment": attachment,
+                    "stream_navigation_status": navigation_status if sharepoint_host else None,
+                    "stream_retry_after": retry_after,
                     "ubol_extension": {"enabled": True},
                     "observer_extension": {"enabled": True, "runtime_installed": True},
                 })

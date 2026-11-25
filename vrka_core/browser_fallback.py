@@ -24,6 +24,7 @@ from .candidates import (
     HandoffBundle,
 )
 from .ownership import terminate_process_tree
+from .sharepoint import sharepoint_rate_limit
 
 
 MAX_CAPTURE_BYTES = 8 * 1024 * 1024
@@ -285,6 +286,7 @@ class ProtectedBrowserFallback:
                  resume_transfer: Callable[[HandoffBundle, object], bool], *,
                  select_candidate: Callable[[tuple[Mapping[str, Any], ...], str], str | None] | None = None,
                  browser_context_transfer: Callable[[Any, HandoffBundle, object], bool] | None = None,
+                 browser_attachment_transfer: Callable[[Any, Mapping[str, Any], object], None] | None = None,
                  max_handoff_attempts: int = 3,
                  max_capture_rounds: int = 3,
                  clock: Callable[[], float] = time.monotonic,
@@ -297,6 +299,7 @@ class ProtectedBrowserFallback:
         self.resume_transfer = resume_transfer
         self.select_candidate = select_candidate
         self.browser_context_transfer = browser_context_transfer
+        self.browser_attachment_transfer = browser_attachment_transfer
         self.max_handoff_attempts = max_handoff_attempts
         self.max_capture_rounds = max_capture_rounds
         self.clock = clock
@@ -308,6 +311,8 @@ class ProtectedBrowserFallback:
         context.on_cleanup(episode.close)
         context.transition(DownloadState.BROWSER_WAITING_FOR_MEDIA,
                            message="Waiting for protected browser media")
+        if self.browser_attachment_transfer:
+            context.log("Trying to download the original recording from SharePoint.")
         # Open the observation window unconditionally: the helper's playable
         # watcher cannot see cross-origin iframe players, so the first
         # snapshot must never depend on DOM-visible playback.  The bounded
@@ -336,37 +341,29 @@ class ProtectedBrowserFallback:
         # The browser stays open and is never closed to trigger capture.
         interaction_deadline = self.clock() + self.interaction_wait_seconds
         wait_rounds = 0
+        attachment_deadline = self.clock() + 30 * 60
         # Re-captures can complete in well under a second; the cap exists only
         # as an infinite-loop guard, so it must be generous enough that the
         # bounded interaction deadline (not the round count) ends the wait.
         max_wait_rounds = max(16, int(self.interaction_wait_seconds * 10) + 8)
-        while (
-            self.clock() < interaction_deadline
-            and wait_rounds < max_wait_rounds
-            and not payload.get("drm_detected")
-            and (
-                not store.values()
-                or (
-                    bool(payload.get("autoplay_widget_page"))
-                    and not self._store_has_user_started_candidate(store)
-                )
-                or (
-                    # Even when the DOM cluster heuristic missed the sidebar
-                    # widgets (the cams can render inside a nested frame and
-                    # the large-player rule flips off), the observed media is
-                    # still only live-widget streams (numeric stream id +
-                    # rendition suffix - the requested episode's manifest
-                    # never matches): keep waiting for the user's interaction
-                    # instead of committing a sidebar cam as the episode.
-                    # The user_started flag is NOT used here: in the missed-
-                    # cluster case the cams were never widget-marked, so they
-                    # arrive with the default user_started=True.
-                    self._store_only_widget_shaped(store)
-                )
-            )
-        ):
-            context.transition(DownloadState.BROWSER_WAITING_FOR_MEDIA,
-                               message="Waiting for the requested media in the protected browser")
+        while not payload.get("drm_detected"):
+            if self.browser_attachment_transfer and payload.get("stream_navigation_status") == 429:
+                raise sharepoint_rate_limit(record.retry_count, payload.get("stream_retry_after"))
+            attachment = payload.get("stream_attachment") if self.browser_attachment_transfer else None
+            if attachment:
+                if attachment.get("status") != "running" or self.clock() >= attachment_deadline:
+                    break
+                message = "Downloading the original recording from SharePoint"
+            else:
+                if self.clock() >= interaction_deadline or wait_rounds >= max_wait_rounds:
+                    break
+                if (store.values()
+                        and not self._store_only_widget_shaped(store)
+                        and (not payload.get("autoplay_widget_page")
+                             or self._store_has_user_started_candidate(store))):
+                    break
+                message = "Waiting for the requested media in the protected browser"
+            context.transition(DownloadState.BROWSER_WAITING_FOR_MEDIA, message=message)
             # Pace re-captures: the helper executes one capture at a time over
             # a shared stdin pipe, so bursting requests faster than it can
             # drain them fills the pipe and stalls the fallback thread.
@@ -379,6 +376,19 @@ class ProtectedBrowserFallback:
         if payload.get("drm_detected"):
             raise BrowserFallbackError("The media is DRM-protected; VRKA will not bypass DRM")
         self._emit_protection_stats(context, payload)
+        attachment = payload.get("stream_attachment")
+        if attachment and self.browser_attachment_transfer:
+            if attachment.get("status") != "complete":
+                raise BrowserFallbackError("SharePoint did not finish the recording download in the browser")
+            context.transition(DownloadState.HANDOFF_PREPARING, message="Preparing SharePoint recording")
+            context.transition(DownloadState.HANDOFF_VALIDATING, message="Validating the downloaded recording")
+            self.browser_attachment_transfer(episode, attachment, context)
+            context.transition(DownloadState.DOWNLOADER_RESUMED, message="SharePoint download completed")
+            try:
+                episode.commit()
+            except Exception:
+                pass  # The recording has already been saved.
+            return
         if not store.values():
             context.transition(DownloadState.BROWSER_INTERACTION_REQUIRED,
                                message="No playable media was observed")

@@ -181,8 +181,9 @@ class Build008TaskAdapter:
             self.ui_queue.put(("task_status", task.id, "paused"))
         elif state == DownloadState.QUEUED:
             task.status = "queued"
-            task.stage = "Waiting"
-            self.ui_queue.put(("task_metrics", task.id, "Waiting", "", ""))
+            task.stage = "Waiting to retry" if event.data.get("retry_at") else "Waiting"
+            task.speed = task.eta = ""
+            self.ui_queue.put(("task_metrics", task.id, task.stage, "", ""))
             self.ui_queue.put(("task_status", task.id, "queued"))
         elif state == DownloadState.COMPLETED:
             task.status = "completed"
@@ -208,9 +209,6 @@ class Build008TaskAdapter:
             task.stage = self._stage_for(state)
             self.ui_queue.put(("task_status", task.id, "downloading"))
             self.ui_queue.put(("task_metrics", task.id, task.stage, task.speed, task.eta))
-        elif state == DownloadState.QUEUED:
-            task.status = "queued"
-            self.ui_queue.put(("task_status", task.id, "queued"))
         if state in {DownloadState.COMPLETED, DownloadState.FAILED, DownloadState.CANCELLED}:
             self.ui_queue.put(("task_settled", task.id, task.output_path or task.options.get("output_folder", "")))
 

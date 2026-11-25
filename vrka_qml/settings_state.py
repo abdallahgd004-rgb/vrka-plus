@@ -20,6 +20,7 @@ SETTINGS_KEYS = (
     "mode",
     "quality",
     "fps60",
+    "quicktime_compatible",
     "audio_format",
     "mp3_bitrate",
     "download_subs",
@@ -59,6 +60,7 @@ def _default_settings(output_folder: str) -> dict:
         "mode": "video",
         "quality": "1080p (Full HD)",
         "fps60": False,
+        "quicktime_compatible": app.IS_MACOS,
         "audio_format": "FLAC (Lossless container)",
         "mp3_bitrate": "320 kbps",
         "download_subs": False,
@@ -96,6 +98,7 @@ class SettingsState(QObject):
     modeChanged = Signal()
     qualityChanged = Signal()
     fps60Changed = Signal()
+    quicktimeCompatibleChanged = Signal()
     audioFormatChanged = Signal()
     mp3BitrateChanged = Signal()
     downloadSubsChanged = Signal()
@@ -148,6 +151,7 @@ class SettingsState(QObject):
             "mode": self.modeChanged,
             "quality": self.qualityChanged,
             "fps60": self.fps60Changed,
+            "quicktime_compatible": self.quicktimeCompatibleChanged,
             "audio_format": self.audioFormatChanged,
             "mp3_bitrate": self.mp3BitrateChanged,
             "download_subs": self.downloadSubsChanged,
@@ -205,6 +209,8 @@ class SettingsState(QObject):
         for key in SETTINGS_KEYS:
             if key in raw:
                 value = raw[key]
+                if key == "quicktime_compatible" and not isinstance(value, bool):
+                    continue
                 # Preserve types as stored, but keep file truth for strings/bools.
                 if self._data.get(key) != value:
                     self._data[key] = value
@@ -517,6 +523,17 @@ class SettingsState(QObject):
             return
         self._data["use_archive"] = b
         self.useArchiveChanged.emit()
+
+    @Property(bool, notify=quicktimeCompatibleChanged)
+    def quicktimeCompatible(self) -> bool:
+        return self._data["quicktime_compatible"]
+
+    @quicktimeCompatible.setter
+    def quicktimeCompatible(self, value: bool) -> None:
+        if value == self._data["quicktime_compatible"]:
+            return
+        self._data["quicktime_compatible"] = value
+        self.quicktimeCompatibleChanged.emit()
 
     @Property(str, notify=formatSortChanged)
     def formatSort(self) -> str:

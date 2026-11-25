@@ -19,6 +19,12 @@ class TaskCancelled(RuntimeError):
     pass
 
 
+class RetryDownloadLater(RuntimeError):
+    def __init__(self, seconds: int):
+        self.seconds = seconds
+        super().__init__(f"SharePoint returned HTTP 429. Retrying automatically in {seconds} s.")
+
+
 class TaskExecutionContext:
     """The only mutation/ownership boundary exposed to a task executor."""
 
@@ -355,16 +361,18 @@ class TaskScheduler:
         while True:
             with self._condition:
                 while not self._stopping:
-                    record = self._next_pending_locked()
+                    record, delay = self._next_pending_locked()
                     if record is not None:
                         break
-                    self._condition.wait()
+                    # Check persisted wall-clock deadlines again promptly after system sleep.
+                    self._condition.wait(min(delay, 30.0) if delay is not None else None)
                 else:
                     return
                 self._active_id = record.task_id
                 cancel_event = threading.Event()
                 self._cancel_events[record.task_id] = cancel_event
                 self.ownership.begin(record.task_id)
+                record.retry_at = 0
                 record.transition(DownloadState.DIRECT_ATTEMPT)
                 self.store.save(self._records)
                 start_event = self._state_event(record, "Direct extraction started")
@@ -374,6 +382,8 @@ class TaskScheduler:
             try:
                 self.executor(record, context)
                 self._complete(record.task_id)
+            except RetryDownloadLater as retry:
+                self._defer(record, retry)
             except TaskCancelled:
                 if record.state != DownloadState.PAUSED:
                     self._confirm_cancelled(record.task_id)
@@ -391,13 +401,37 @@ class TaskScheduler:
                 if paused:
                     self.events.emit(self._state_event(record, "Paused"))
 
-    def _next_pending_locked(self) -> TaskRecord | None:
-        while self._pending:
-            task_id = self._pending.popleft()
-            record = self._by_id.get(task_id)
-            if record and record.state == DownloadState.QUEUED and not record.cancellation_requested:
-                return record
-        return None
+    def _next_pending_locked(self) -> tuple[TaskRecord | None, float | None]:
+        now = time.time()
+        deferred = []
+        delay = None
+        try:
+            while self._pending:
+                task_id = self._pending.popleft()
+                record = self._by_id.get(task_id)
+                if record is None or record.state != DownloadState.QUEUED or record.cancellation_requested:
+                    continue
+                if record.retry_at <= now:
+                    return record, None
+                deferred.append(task_id)
+                delay = min(delay if delay is not None else threading.TIMEOUT_MAX,
+                            record.retry_at - now)
+            return None, delay
+        finally:
+            self._pending.extendleft(reversed(deferred))
+
+    def _defer(self, record: TaskRecord, retry: RetryDownloadLater) -> None:
+        with self._condition:
+            if record.terminal or record.state == DownloadState.PAUSED or record.cancellation_requested:
+                return
+            record.transition(DownloadState.QUEUED)
+            record.retry_at = time.time() + retry.seconds
+            record.retry_count += 1
+            self._pending.appendleft(record.task_id)
+            self.store.save(self._records)
+            event = self._state_event(record, str(retry))
+        self.events.emit(event)
+        self.events.emit(CoreEvent("log", record.task_id, message=str(retry)))
 
     def _complete(self, task_id: str) -> None:
         event: CoreEvent | None = None
@@ -452,5 +486,5 @@ class TaskScheduler:
     def _state_event(record: TaskRecord, message: str) -> CoreEvent:
         return CoreEvent(
             "task_state", record.task_id, record.machine.sequence,
-            message=message, data={"state": record.state.value},
+            message=message, data={"state": record.state.value, "retry_at": record.retry_at},
         )

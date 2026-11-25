@@ -55,7 +55,7 @@ if len(sys.argv) > 1 and sys.argv[1] in ("__vrka_protected_browser__", "__vrka_b
                 cli_args = ["--ffmpeg-location", ffmpeg_dir] + cli_args
         try:
             import yt_dlp
-            sys.exit(yt_dlp.main(cli_args))
+            sys.exit(_vd.run_ytdlp_cli(yt_dlp, cli_args))
         except OSError:
             # Parent handed broken stdio (GUI subsystem exe); retry with devnull streams.
             import os as _os
@@ -69,7 +69,7 @@ if len(sys.argv) > 1 and sys.argv[1] in ("__vrka_protected_browser__", "__vrka_b
             except Exception:
                 pass
             import yt_dlp as _yt
-            sys.exit(_yt.main(cli_args))
+            sys.exit(_vd.run_ytdlp_cli(_yt, cli_args))
 
 from vrka_qml.app import main
 

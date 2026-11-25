@@ -72,6 +72,7 @@ _TRANSITIONS: dict[DownloadState, frozenset[DownloadState]] = {
     DownloadState.QUEUED: frozenset({DownloadState.DIRECT_ATTEMPT, DownloadState.CANCELLED, DownloadState.PAUSED}),
     DownloadState.PAUSED: frozenset({DownloadState.QUEUED, DownloadState.CANCELLED}),
     DownloadState.DIRECT_ATTEMPT: frozenset({
+        DownloadState.QUEUED,
         DownloadState.DIRECT_FAILED_ELIGIBLE_FOR_FALLBACK,
         DownloadState.DOWNLOAD_RUNNING,
         DownloadState.COMPLETED,
@@ -90,6 +91,7 @@ _TRANSITIONS: dict[DownloadState, frozenset[DownloadState]] = {
         DownloadState.CANCELLED,
     }),
     DownloadState.BROWSER_WAITING_FOR_MEDIA: frozenset({
+        DownloadState.QUEUED,
         DownloadState.BROWSER_INTERACTION_REQUIRED,
         DownloadState.BROWSER_STABILIZING_CANDIDATES,
         DownloadState.HANDOFF_PREPARING,

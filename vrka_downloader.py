@@ -39,6 +39,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PureWindowsPath
 from dataclasses import dataclass
+from contextlib import ExitStack
 
 # Legacy UI presentation shims — QML must not import Tk at startup.
 # Detect QML import chain or frozen/CLI helper mode via sys.modules / argv.
@@ -56,6 +57,12 @@ filedialog = None  # type: ignore
 messagebox = None  # type: ignore
 
 from vrka_core.candidates import DownloadState
+from vrka_core.playlist_identity import is_stable_youtube_url
+from vrka_core.scheduler import RetryDownloadLater
+from vrka_core.sharepoint import (
+    RETRY_MARKER, retry_after_seconds, run_ytdlp_reporting_throttling,
+    sharepoint_rate_limit, sharepoint_recording,
+)
 
 from vrka_core import (
     AutomaticFallbackExecutor,
@@ -844,10 +851,10 @@ def clip_time_label(seconds, separator=":"):
     return separator.join(f"{part:02d}" for part in (hours, minutes, seconds))
 
 
-def build_video_format(height, prefer_60fps):
+def build_video_format(height, prefer_60fps, *, quicktime=False, video_only=False):
     """Build a yt-dlp format-selector string for the chosen quality/fps.
 
-    Four tiers, in order of preference:
+    The standard video profile has four tiers, in order of preference:
       1. Requested height at 60fps (best case, if the source has it)
       2. Requested height at whatever framerate actually exists (the
          common case - most YouTube videos are only encoded at 30fps,
@@ -860,6 +867,29 @@ def build_video_format(height, prefer_60fps):
          e.g. protected HLS streams list resolution "unknown"; the capped
          tiers match nothing then, and this is the only usable format)
     """
+    if video_only:
+        height_filter = f"[height<=?{height}]" if height else ""
+        codec_filter = "[ext=mp4][vcodec~='^(avc1|avc3|h264)([.]|$)']" if quicktime else ""
+        video = f"bestvideo{height_filter}{codec_filter}"
+        muxed = f"bestvideo*{height_filter}{codec_filter}"
+        tiers = [video, muxed]
+        if prefer_60fps:
+            tiers[:0] = [f"{video}[fps>=60]", f"{muxed}[fps>=60]"]
+        return "/".join(tiers)
+
+    if quicktime:
+        height_filter = f"[height<=?{height}]" if height else ""
+        video_filter = "[ext=mp4][vcodec~='^(avc1|avc3|h264)([.]|$)']"
+        aac_codec = "(mp4a[.]40|aac)([.]|$)"
+        audio_filter = f"[acodec~='^{aac_codec}']"
+        video = f"bestvideo*{height_filter}{video_filter}[acodec~='^(none$|{aac_codec})']"
+        audio = f"bestaudio[ext=m4a]{audio_filter}"
+        combined = f"best{height_filter}{video_filter}{audio_filter}"
+        tiers = [f"{video}+{audio}", combined]
+        if prefer_60fps:
+            tiers[:0] = [f"{video}[fps>=60]+{audio}", f"{combined}[fps>=60]"]
+        return "/".join(tiers)
+
     height_filter = f"[height<={height}]" if height else ""
     tiers = []
     if prefer_60fps:
@@ -937,7 +967,10 @@ def validate_output_template(value):
     return template
 
 
+_PARALLEL_HTTP_OPTION = "--vrka-parallel-http"
+
 _BLOCKED_CUSTOM_OPTIONS = {
+    _PARALLEL_HTTP_OPTION,
     "-o", "--output",
     "-P", "--paths",
     "--config-locations",
@@ -4060,6 +4093,20 @@ def _playlist_template(template, opts, mode):
     return validate_output_template(template)
 
 
+def uses_quicktime_format(task):
+    """Use the H.264/AAC profile for standard YouTube MP4 downloads."""
+    return (
+        task.mode == "video"
+        and task.options.get("quicktime_compatible") is True
+        and task.options.get("video_format") != "mkv"
+        and is_stable_youtube_url(task.url)
+    )
+
+
+def wants_video_only(task):
+    return task.mode == "video" and task.options.get("video_only") is True
+
+
 def _standard_ytdlp_arguments(
     task,
     output_folder,
@@ -4070,6 +4117,15 @@ def _standard_ytdlp_arguments(
     """One authoritative translation from VRKA controls to yt-dlp CLI flags."""
     opts = task.options
     template = _playlist_template(validate_output_template(opts.get("output_template")), opts, task.mode)
+    quicktime = uses_quicktime_format(task)
+    video_only = wants_video_only(task)
+    if video_only:
+        folder, name = os.path.split(template)
+        template = validate_output_template(os.path.join(folder, f"[Video Only] {name}"))
+    if quicktime:
+        # Keep yt-dlp from reusing an older MP4 that may use different codecs.
+        folder, name = os.path.split(template)
+        template = validate_output_template(os.path.join(folder, f"[QuickTime] {name}"))
     clip = opts.get("clip_range")
     if clip is not None:
         start, end = clip
@@ -4142,14 +4198,25 @@ def _standard_ytdlp_arguments(
             args.append("--embed-metadata")
     else:
         height = QUALITY_MAP.get(opts.get("quality"))
-        format_selector = format_override or build_video_format(
-            height, opts.get("fps60", False)
-        )
+        if video_only:
+            format_selector = build_video_format(
+                height, opts.get("fps60", False) and format_override is None,
+                quicktime=quicktime, video_only=True,
+            )
+            # Also strip audio from muxed sources and streams with unknown codec metadata.
+            args += ["--use-postprocessor", "FFmpegCopyStream",
+                     "--postprocessor-args", "CopyStream+ffmpeg_o:-an"]
+        elif quicktime:
+            format_selector = build_video_format(
+                height, opts.get("fps60", False) and format_override is None, quicktime=True
+            )
+        else:
+            format_selector = format_override or build_video_format(height, opts.get("fps60", False))
         video_format = str(opts.get("video_format") or "mp4")
         if video_format not in ("mp4", "mkv"):
             raise ValueError("Unsupported video format.")
         args += ["-f", format_selector, "--merge-output-format", video_format]
-        if opts.get("video_format"):
+        if quicktime or opts.get("video_format"):
             args += ["--remux-video", video_format]
         if opts.get("embed_metadata"):
             args.append("--embed-metadata")
@@ -4191,7 +4258,17 @@ def _standard_ytdlp_arguments(
 
     if clip is None and opts.get("use_archive"):
         scope = str(opts.get("playlist_archive_scope") or "")
-        if scope:
+        if video_only:
+            quality = QUALITY_MAP.get(opts.get("quality")) or "best"
+            container = str(opts.get("video_format") or "mp4")
+            profile = "_quicktime" if quicktime else ""
+            archive_path = Path(output_folder) / f"vrka_download_archive_video_only_{container}{profile}_{quality}.txt"
+            migrated = []
+        elif quicktime:
+            quality = QUALITY_MAP.get(opts.get("quality")) or "best"
+            archive_path = Path(output_folder) / f"vrka_download_archive_video_mp4_quicktime_{quality}.txt"
+            migrated = []
+        elif scope:
             if not re.fullmatch(r"(?:video_(?:mp4|mkv)(?:_(?:best|360|480|720|1080|1440|2160|4320))?|audio_(?:best|mp3|m4a|flac|opus|wav|aac))", scope):
                 raise ValueError("Invalid playlist archive scope.")
             archive_path, migrated = Path(output_folder) / f"vrka_download_archive_{scope}.txt", []
@@ -4233,6 +4310,8 @@ def _standard_ytdlp_arguments(
             ffmpeg_dir = None
     if ffmpeg_dir:
         args += ["--ffmpeg-location", ffmpeg_dir]
+    elif video_only:
+        raise RuntimeError("FFmpeg is required for Video Only downloads.")
 
     # FDM-style concurrency for fragmented media (HLS/DASH): yt-dlp's native
     # ``--concurrent-fragments`` downloads several fragments in parallel, which
@@ -4245,6 +4324,8 @@ def _standard_ytdlp_arguments(
     concurrent = max(1, min(8, concurrent))
     if concurrent >= 2:
         args += ["--concurrent-fragments", str(concurrent)]
+
+    args.append("--abort-on-unavailable-fragments")
 
     # Optional aria2c transport backend for compatible workloads.  Engaged only
     # when the user opts in AND a real aria2c binary is discoverable; otherwise
@@ -4299,21 +4380,46 @@ def build_standard_ytdlp_command(
         download_section=download_section,
         extra_arguments=extra_arguments,
     )
+    if (
+        backend.source == "bundled"
+        and task.options.get("clip_range") is None
+        and not download_section
+        and not sharepoint_recording(task.url)
+        and "--downloader" not in arguments
+    ):
+        arguments.insert(0, _PARALLEL_HTTP_OPTION)
     return backend, list(backend.command) + arguments
 
-def candidate_satisfies_task_mode(candidate, task_mode):
+
+def run_ytdlp_cli(yt_dlp_module, arguments):
+    with ExitStack() as runtime:
+        if any("reddit" in arg.lower() or "redd.it" in arg.lower() for arg in arguments):
+            from vrka_core.reddit_embed import is_reddit_url, public_reddit_embeds
+
+            if any(is_reddit_url(arg) for arg in arguments):
+                runtime.enter_context(public_reddit_embeds())
+
+        if _PARALLEL_HTTP_OPTION in arguments:
+            from vrka_core.parallel_download import parallel_http_downloads
+
+            arguments = [arg for arg in arguments if arg != _PARALLEL_HTTP_OPTION]
+            runtime.enter_context(parallel_http_downloads())
+
+        return run_ytdlp_reporting_throttling(yt_dlp_module, arguments)
+
+
+def candidate_satisfies_task_mode(candidate, task_mode, *, video_only=False):
     """A handoff candidate must be self-contained for its task mode.
 
-    Video tasks need BOTH audio and video in the resolved transfer: handing
-    a video-only variant manifest produced silent files, and an audio-only
-    manifest would produce no picture.  Audio tasks need audio only.
+    Standard video needs both streams. Video Only requires a picture and
+    can use either a standalone video track or a muxed source.
     Returns ``(ok, reason)`` with a redaction-safe reason string.
     """
     if task_mode != "video":
         return True, ""
     acodec = str((candidate or {}).get("probe_acodec") or "none").strip().lower()
     vcodec = str((candidate or {}).get("probe_vcodec") or "none").strip().lower()
-    if acodec in ("", "none"):
+    if not video_only and acodec in ("", "none"):
         return False, "no-audio"
     if vcodec in ("", "none"):
         return False, "no-video"
@@ -4343,6 +4449,8 @@ def build_candidate_probe_command(task, candidate):
         "--print", "__VRKA_CANDIDATE_TITLE__%(title)s",
         "--print", "__VRKA_CANDIDATE_DURATION__%(duration_string)s",
     ]
+    if wants_video_only(task):
+        command += ["-f", "bestvideo*"]
     cookie_mode = opts.get("cookie_mode", "none")
     if cookie_mode == "browser" and opts.get("cookie_browser"):
         browser_spec = str(opts["cookie_browser"]).lower()
@@ -5257,7 +5365,9 @@ class VRKADownloader:
             title=record.title or str(options.get("playlist_item_title") or options.get("clip_title") or ""),
             output_path=record.output_path,
             error=record.error,
-            stage="Paused" if status == "paused" else ("Waiting" if status == "queued" else "Starting"),
+            stage="Paused" if status == "paused" else (
+                ("Waiting to retry" if record.retry_at else "Waiting") if status == "queued" else "Starting"
+            ),
             speed=record.speed,
             eta=record.eta,
         )
@@ -5517,10 +5627,14 @@ class VRKADownloader:
         if bundle.media_kind.value == "dash":
             from vrka_core.media_assembly import assemble_dash_tracks
             tracks = assemble_dash_tracks(objects, objects_dir, assembled_path.parent, bundle.media_url)
-            if not tracks.get("audio") or (task.mode == "video" and not tracks.get("video")):
+            video_only = wants_video_only(task)
+            if ((not video_only and not tracks.get("audio"))
+                    or (task.mode == "video" and not tracks.get("video"))):
                 raise RuntimeError("The browser did not capture complete DASH tracks.")
             if task.mode == "audio":
                 assembled_path = tracks["audio"]
+            elif video_only:
+                assembled_path = tracks["video"]
             else:
                 assembled_path = assembled_path.with_suffix(".mp4")
                 self._run_browser_ffmpeg(context, [
@@ -5571,6 +5685,25 @@ class VRKADownloader:
                 f"bytes={report.get('bytes')}, composition={composition})")
         if task.mode == "audio":
             assembled_path = self._convert_browser_audio(task, context, assembled_path)
+        elif wants_video_only(task):
+            assembled_path = self._convert_browser_video_only(task, context, assembled_path, summary)
+        elif uses_quicktime_format(task):
+            streams = (summary or {}).get("streams", [])
+            codecs = {kind: next((s.get("codec_name") for s in streams
+                                  if s.get("codec_type") == kind), "")
+                      for kind in ("video", "audio")}
+            quicktime_path = assembled_path.parent / f"quicktime-{uuid.uuid4().hex}.mp4"
+            video_codec = ["-c:v", "copy"] if codecs["video"] == "h264" else [
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            ]
+            audio_codec = "copy" if codecs["audio"] == "aac" else "aac"
+            self._run_browser_ffmpeg(context, [
+                "-i", str(assembled_path), "-map", "0:v:0", "-map", "0:a:0",
+                *video_codec, "-c:a", audio_codec, "-movflags", "+faststart",
+                str(quicktime_path),
+            ])
+            assembled_path = quicktime_path
+            summary = {"format": {"format_name": "mp4"}}
         final_path = self._place_browser_context_output(
             task, output_folder, assembled_path, summary or {})
         if not task.title:
@@ -5709,6 +5842,24 @@ class VRKADownloader:
                     f"finishes.{coverage_note}")
             time.sleep(1.0)
 
+    def _finish_sharepoint_download(self, episode, attachment, task, output_folder, context):
+        profile = episode.result_path.with_suffix(".profile")
+        source = profile / "stream-recording.mp4"
+        if profile.is_symlink() or source.is_symlink() or not source.is_file():
+            raise BrowserFallbackError("SharePoint did not return a recording file")
+        summary = self._probe_media_summary(str(source)) or {}
+        if not any(stream.get("codec_type") == "video" for stream in summary.get("streams", ())):
+            raise BrowserFallbackError("The SharePoint download is not a valid video file")
+        context.check_cancelled()
+        task.title = Path(attachment["filename"]).stem
+        if task.mode == "audio":
+            source = self._convert_browser_audio(task, context, source)
+        elif wants_video_only(task):
+            source = self._convert_browser_video_only(task, context, source, summary)
+        path = self._place_browser_context_output(task, output_folder, source, summary)
+        task.output_path = str(path)
+        context.progress(1.0, title=task.title, output_path=task.output_path)
+
     def _probe_media_summary(self, path):
         """ffprobe JSON summary (format + streams) for a captured file."""
         ffprobe_exe = "ffprobe"
@@ -5741,6 +5892,20 @@ class VRKADownloader:
         self._run_browser_ffmpeg(context, arguments + [str(result)])
         return result
 
+    def _convert_browser_video_only(self, task, context, source, summary):
+        container = task.options.get("video_format") or "mp4"
+        result = source.parent / f"video-only-{uuid.uuid4().hex}.{container}"
+        video_codec = ["-c:v", "copy"]
+        if uses_quicktime_format(task) and not any(
+            stream.get("codec_type") == "video" and stream.get("codec_name") == "h264"
+            for stream in (summary or {}).get("streams", ())
+        ):
+            video_codec = ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+        self._run_browser_ffmpeg(context, [
+            "-i", str(source), "-map", "0:V:0", *video_codec, str(result),
+        ])
+        return result
+
     def _run_browser_ffmpeg(self, context, arguments):
         ffmpeg = Path(ensure_ffmpeg_runtime()) / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
         command = [str(ffmpeg), "-nostdin", "-v", "error", *arguments]
@@ -5760,12 +5925,16 @@ class VRKADownloader:
                                       summary):
         formats = str(summary.get("format", {}).get("format_name") or "")
         extension = ".ts" if "mpegts" in formats else ".mp4"
-        if assembled_path.suffix in {".mp3", ".opus", ".wav", ".flac", ".m4a", ".aac", ".mka"}:
+        if wants_video_only(task):
+            extension = assembled_path.suffix
+        elif assembled_path.suffix in {".mp3", ".opus", ".wav", ".flac", ".m4a", ".aac", ".mka"}:
             extension = assembled_path.suffix
         elif "webm" in formats:
             extension = ".webm"
         base_title = re.sub(
             r'[<>:"/\\|?*\x00-\x1f]', "_", (task.title or "media"))[:120].strip(" .") or "media"
+        if wants_video_only(task):
+            base_title = f"[Video Only] {base_title}"
         output_dir = Path(output_folder)
         output_dir.mkdir(parents=True, exist_ok=True)
         final_path = output_dir / f"{base_title} (browser-captured){extension}"
@@ -5817,6 +5986,12 @@ class VRKADownloader:
             # the requested media into the store.  120 s is the bounded design
             # maximum; the wait still ends early the moment a user-started
             # candidate appears.
+            stream_attachment = None
+            if IS_MACOS:
+                if sharepoint_recording(record.spec.url):
+                    def stream_attachment(episode, attachment, active_context):
+                        self._finish_sharepoint_download(
+                            episode, attachment, task, output_folder, active_context)
             browser = ProtectedBrowserFallback(
                 self._protected_browser_launcher,
                 lambda bundle, active_context: self._resume_protected_browser_transfer(
@@ -5826,6 +6001,7 @@ class VRKADownloader:
                     lambda episode, bundle, active_context:
                     self._run_browser_context_transfer(
                         episode, task, output_folder, bundle, active_context)),
+                browser_attachment_transfer=stream_attachment,
                 interaction_wait_seconds=120.0,
             )
             def _browser_fallback_wrapped(active_record, active_context):
@@ -5855,7 +6031,7 @@ class VRKADownloader:
             completed = True
         except DownloadCanceled as exc:
             raise TaskCancelled(task.id) from exc
-        except TaskCancelled:
+        except (TaskCancelled, RetryDownloadLater):
             raise
         except Exception as exc:
             context.log(f"ERROR [{task.url}]: {exc}")
@@ -6014,10 +6190,9 @@ class VRKADownloader:
             )
         transfer_ready = result.returncode == 0 and "__VRKA_CANDIDATE__" in output
         if transfer_ready and isinstance(candidate, dict):
-            # Representation completeness: a video task must hand off a
-            # candidate that resolves to audio+video, otherwise the merged
-            # file is silent (or pictureless) regardless of user quality.
-            ok, reason = candidate_satisfies_task_mode(candidate, getattr(task, "mode", ""))
+            ok, reason = candidate_satisfies_task_mode(
+                candidate, task.mode, video_only=wants_video_only(task),
+            )
             if not ok:
                 try:
                     task._last_probe_category = reason
@@ -6059,11 +6234,15 @@ class VRKADownloader:
         last_progress_log = 0.0
         playlist_index = 0
         playlist_total = 0
+        sharepoint_retry = None
 
         def on_line(raw_line):
-            nonlocal last_progress_emit, last_progress_log, playlist_index, playlist_total
+            nonlocal last_progress_emit, last_progress_log, playlist_index, playlist_total, sharepoint_retry
             line = raw_line.rstrip()
             if not line:
+                return
+            if line.startswith(RETRY_MARKER):
+                sharepoint_retry = line[len(RETRY_MARKER):]
                 return
             if task.options.get("is_playlist"):
                 item = re.search(r"Downloading item (\d+) of (\d+)", line)
@@ -6227,6 +6406,20 @@ class VRKADownloader:
             raise DownloadCanceled()
         if result.returncode != 0:
             output = "\n".join(output_tail or result.output_tail)
+            if uses_quicktime_format(task) and "requested format is not available" in output.lower():
+                streams = "H.264 video" if wants_video_only(task) else "H.264 video and AAC audio"
+                raise YTDLPCommandError(
+                    f"YouTube did not offer {streams} at this quality or below. "
+                    "Try a different quality or turn off QuickTime-compatible YouTube videos in Settings.",
+                    category="unsupported",
+                    output=output,
+                    reason="quicktime_format_unavailable",
+                )
+            record = getattr(task, "_core_record", None)
+            if (record is not None and sharepoint_recording(record.spec.url)
+                    and (sharepoint_retry is not None or re.search(
+                        r"ERROR: \[SharePoint\].*HTTP Error 429\b", output))):
+                raise sharepoint_rate_limit(record.retry_count, retry_after_seconds(sharepoint_retry))
             classification = classify_failure(
                 output or f"Exit code {result.returncode}",
                 stage=getattr(task, "stage", ""),
@@ -6253,7 +6446,8 @@ class VRKADownloader:
                 category="drm",
             )
         clip = opts.get("clip_range")
-        if clip is None and opts.get("use_archive"):
+        if (clip is None and opts.get("use_archive")
+                and not (uses_quicktime_format(task) or wants_video_only(task))):
             _archive_path, migrated = migrate_download_archive(output_folder)
             if migrated:
                 self.ui_queue.put((
@@ -6438,8 +6632,9 @@ class VRKADownloader:
 
         try:
             execute_with_recovery()
-        except YTDLPCommandError:
-            if task.mode != "video" or not opts.get("fps60", False):
+        except YTDLPCommandError as exc:
+            if (task.mode != "video" or not opts.get("fps60", False)
+                    or exc.reason == "quicktime_format_unavailable"):
                 raise
             self.ui_queue.put((
                 "log",
@@ -7117,7 +7312,7 @@ if __name__ == "__main__":
     # there is no separate python/yt-dlp executable to shell out to.
     if len(sys.argv) > 1 and sys.argv[1] == "__ytdlp_cli__":
         try:
-            sys.exit(yt_dlp.main(sys.argv[2:]))
+            sys.exit(run_ytdlp_cli(yt_dlp, sys.argv[2:]))
         except OSError:
             # A parent may hand this GUI-subsystem executable broken stdio
             # handles; yt-dlp's writers then raise OSError mid-output. Swap in
@@ -7137,7 +7332,7 @@ if __name__ == "__main__":
                 sys.__stderr__ = sys.stderr
             except Exception:
                 pass
-            sys.exit(yt_dlp.main(sys.argv[2:]))
+            sys.exit(run_ytdlp_cli(yt_dlp, sys.argv[2:]))
 
     try:
         # Legacy UI removed

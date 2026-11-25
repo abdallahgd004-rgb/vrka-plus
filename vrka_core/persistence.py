@@ -110,6 +110,7 @@ class TaskStore:
                 replacement.output_path = record.output_path
                 replacement.updated_at = record.updated_at
                 replacement.recovery_count = record.recovery_count + 1
+                replacement.retry_count = record.retry_count
                 recovered.append(replacement)
                 changed = True
             if changed:

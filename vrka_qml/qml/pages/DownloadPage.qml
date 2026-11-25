@@ -22,6 +22,7 @@ ScrollView {
     property string playlistTitle: ""
     property int selectedPlaylistCount: 0
 
+    readonly property var downloadModes: ["Video", "Audio", "Video Only"]
     readonly property string mediaUrl: urlInputInner.text.trim()
     readonly property bool playlistLink: /[?&]list=/.test(mediaUrl)
         && !(/[?&]v=/.test(mediaUrl)
@@ -48,6 +49,7 @@ ScrollView {
         var isAudio = modeSegment.selectedIndex === 1;
         var opts = {
             "mode": isAudio ? "audio" : "video",
+            "video_only": modeSegment.selectedIndex === 2,
             "quality": qualityCombo.currentText,
             "fps60": fps60Check.checked,
             "audio_format": audioFormatCombo.currentText,
@@ -190,19 +192,19 @@ ScrollView {
                 VComboBox {
                     id: playlistMode
                     objectName: "playlistMode"
-                    Layout.preferredWidth: 100
-                    model: ["Video", "Audio"]
+                    Layout.preferredWidth: 130
+                    model: downloadScroll.downloadModes
                 }
                 VComboBox {
                     id: playlistQuality
                     objectName: "playlistQuality"
                     Layout.fillWidth: true
-                    model: playlistMode.currentIndex === 0 ? ["Best Available", "8K (4320p)", "4K (2160p)", "1440p (2K)", "1080p (Full HD)", "720p (HD)", "480p (SD)", "360p"] : ["best", "mp3", "m4a", "flac", "opus", "wav", "aac"]
+                    model: playlistMode.currentIndex !== 1 ? ["Best Available", "8K (4320p)", "4K (2160p)", "1440p (2K)", "1080p (Full HD)", "720p (HD)", "480p (SD)", "360p"] : ["best", "mp3", "m4a", "flac", "opus", "wav", "aac"]
                 }
                 VComboBox {
                     id: playlistVideoFormat
                     objectName: "playlistVideoFormat"
-                    visible: playlistMode.currentIndex === 0
+                    visible: playlistMode.currentIndex !== 1
                     Layout.preferredWidth: 90
                     model: ["mp4", "mkv"]
                 }
@@ -318,7 +320,8 @@ ScrollView {
                         opts.is_playlist = true;
                         opts.playlist_items = indices;
                         opts.individual_playlist_tasks = true;
-                        opts.mode = playlistMode.currentIndex === 0 ? "video" : "audio";
+                        opts.mode = playlistMode.currentIndex === 1 ? "audio" : "video";
+                        opts.video_only = playlistMode.currentIndex === 2;
                         if (opts.mode === "video") { opts.quality = playlistQuality.currentText; opts.video_format = playlistVideoFormat.currentText; }
                         else opts.audio_format = playlistQuality.currentText;
                         opts.use_archive = playlistSkipDownloaded.checked;
@@ -751,7 +754,7 @@ ScrollView {
                     }
                 }
 
-                // Section 2: Output Configuration (Video Stream vs Audio Only)
+                // Section 2: Output Configuration
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: downloadScroll.isWide
@@ -810,14 +813,16 @@ ScrollView {
 
                             VSegmentedButton {
                                 id: modeSegment
-                                options: ["Video", "Audio"]
+                                implicitWidth: 315
+                                options: downloadScroll.downloadModes
+                                icons: ["play", "music", "play"]
                                 selectedIndex: 0
                             }
                         }
 
                         // Video Options Grid
                         GridLayout {
-                            visible: modeSegment.selectedIndex === 0
+                            visible: modeSegment.selectedIndex !== 1
                             Layout.fillWidth: true
                             columns: downloadScroll.availableWidth > 680 ? 2 : 1
                             columnSpacing: 16

@@ -1,5 +1,6 @@
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -12,6 +13,9 @@ from vrka_core import (
     TaskSpec,
     TaskStore,
 )
+
+
+from vrka_core.scheduler import RetryDownloadLater
 
 
 TASK_A = "00000000-0000-4000-8000-000000000101"
@@ -35,6 +39,48 @@ class FakeProcess:
 
 
 class PersistentSchedulerTests(unittest.TestCase):
+    def test_rate_limited_task_releases_worker_and_retries_same_task(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = TaskStore(Path(directory) / "tasks.json")
+            order = []
+
+            def execute(record, context):
+                order.append(record.task_id)
+                if record.task_id == TASK_A and not record.retry_count:
+                    raise RetryDownloadLater(1)
+                context.progress(1.0)
+
+            scheduler = TaskScheduler(store, execute, auto_start=False)
+            try:
+                scheduler.submit(spec(TASK_A, "a"))
+                scheduler.submit(spec(TASK_B, "b"))
+                scheduler.start()
+                self.assertTrue(scheduler.wait_for_state(TASK_B, DownloadState.COMPLETED, 2))
+                self.assertTrue(scheduler.wait_for_idle(3))
+                self.assertEqual(order, [TASK_A, TASK_B, TASK_A])
+                self.assertEqual(scheduler.get(TASK_A).state, DownloadState.COMPLETED)
+                self.assertEqual(scheduler.get(TASK_A).retry_count, 1)
+            finally:
+                self.assertTrue(scheduler.shutdown())
+
+    def test_deferred_task_preserves_deadline_across_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = TaskStore(Path(directory) / "tasks.json")
+            record = TaskRecord.pending(spec(TASK_A, "a"))
+            record.retry_at = time.time() + 300
+            record.retry_count = 1
+            store.save([record])
+            started = threading.Event()
+            scheduler = TaskScheduler(store, lambda *_: started.set())
+            try:
+                self.assertEqual(scheduler.get(TASK_A).retry_at, record.retry_at)
+                self.assertEqual(scheduler.get(TASK_A).retry_count, 1)
+                self.assertFalse(started.wait(0.05))
+                self.assertTrue(scheduler.cancel(TASK_A))
+                self.assertTrue(scheduler.wait_for_idle(2))
+            finally:
+                self.assertTrue(scheduler.shutdown())
+
     def test_active_cancel_releases_worker_and_second_fifo_task_starts(self):
         with tempfile.TemporaryDirectory() as directory:
             store = TaskStore(Path(directory) / "tasks.json")
