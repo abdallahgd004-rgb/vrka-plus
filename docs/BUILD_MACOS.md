@@ -1,6 +1,6 @@
 # VRKA for Apple Silicon
 
-The personal macOS build targets ARM64 and macOS 14 or later. The disk image contains VRKA and its runtime. Copy VRKA.app to Applications and open it from Finder. The app is signed locally. macOS may require approval in System Settings → Privacy & Security when opening a copy transferred from another Mac.
+The personal macOS build targets ARM64 and macOS 14 or later. The disk image contains VRKA and its runtime. Copy VRKA Plus.app to Applications and open it from Finder. The app is signed locally. macOS may require approval in System Settings → Privacy & Security when opening a copy transferred from another Mac.
 
 ## Build
 
@@ -19,7 +19,7 @@ Runtime sources are the [Python standalone release](https://github.com/astral-sh
 From a graphical macOS session, run:
 
 ```sh
-build/macos/venv/bin/python tools/verify_macos.py dist/macos/VRKA.app
+build/macos/venv/bin/python tools/verify_macos.py "dist/macos/VRKA Plus.app"
 ```
 
 This serves generated media over loopback, downloads it using the bundled tools, checks MP3, Opus and WAV conversion, and verifies a captured media response, the browser extensions, and completion through the real queue when the fixture rejects downloader replay. Test the same disk image on macOS 14 before recording that release as supported.
@@ -28,7 +28,7 @@ Browser-assisted detection passes DASH manifests to yt-dlp. If replay fails, the
 
 ## Update and remove
 
-Quit VRKA and replace VRKA.app with the version in the newer disk image. Downloads, settings, history and the task queue are stored independently of the app. Removing VRKA.app removes the bundled runtime. Remove the following directories separately if you want to clear local application data:
+Quit VRKA and replace VRKA Plus.app with the version in the newer disk image. Downloads, settings, history and the task queue are stored independently of the app. Removing VRKA Plus.app removes the bundled runtime. Remove the following directories separately if you want to clear local application data:
 
 - `~/Library/Application Support/VRKA/`
 - `~/Library/Caches/VRKA/`
