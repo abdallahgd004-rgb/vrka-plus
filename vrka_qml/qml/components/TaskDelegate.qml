@@ -19,6 +19,7 @@ Rectangle {
     required property string outputPath
     required property string url
     required property string mode
+    required property string thumbnail
 
     readonly property real normalizedProgress: {
         if (root.status === "completed") return 1.0;
@@ -58,15 +59,25 @@ Rectangle {
 
         // Mode Icon Pill
         Rectangle {
-            Layout.preferredWidth: 38
-            Layout.preferredHeight: 38
-            radius: 19
+            Layout.preferredWidth: 100
+            Layout.preferredHeight: 58
+            radius: 8
+            clip: true
             color: Theme.cardAlt
             border.width: 1
             border.color: Theme.border
 
             Image {
+                id: thumbnailImage
+                anchors.fill: parent
+                source: root.thumbnail
+                fillMode: Image.PreserveAspectCrop
+                asynchronous: true
+                visible: status === Image.Ready
+            }
+            Image {
                 anchors.centerIn: parent
+                visible: thumbnailImage.status !== Image.Ready
                 width: 16
                 height: 16
                 source: {

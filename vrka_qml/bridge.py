@@ -12,6 +12,8 @@ The bridge owns no backend work. Producers are untouched.
 from __future__ import annotations
 
 import queue
+import re
+from urllib.parse import parse_qs, urlsplit
 
 from PySide6.QtCore import (
     Property,
@@ -26,6 +28,25 @@ from .models.history_proxy import HistoryFilterProxy
 
 TICK_MS = 16  # ~60 UI updates/second ceiling
 BATCH_LIMIT = 250  # mirrors UI_QUEUE_BATCH_LIMIT
+
+
+def youtube_thumbnail(url: str) -> str:
+    """Supply an immediate thumbnail for known YouTube video URLs."""
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme not in ("http", "https"):
+            return ""
+        if host in ("youtu.be", "www.youtu.be"):
+            video_id = parsed.path.strip("/").split("/")[0]
+        elif host in ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"):
+            segments = parsed.path.strip("/").split("/")
+            video_id = segments[1] if len(segments) > 1 and segments[0] in ("shorts", "live", "embed") else parse_qs(parsed.query).get("v", [""])[0]
+        else:
+            return ""
+        return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg" if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) else ""
+    except (ValueError, IndexError):
+        return ""
 
 
 class PresentationBridge(QObject):
@@ -173,6 +194,7 @@ class PresentationBridge(QObject):
             output_path=str(info.get("outputPath", "")),
             url=str(info.get("url", "")),
             mode=str(info.get("mode", "")),
+            thumbnail=youtube_thumbnail(str(info.get("url", ""))),
         )
 
     @Slot(str)
@@ -253,6 +275,8 @@ class PresentationBridge(QObject):
             latest_status[str(message[1])] = str(message[2])
         elif kind == "task_settled":
             self.taskCompleted.emit(str(message[1]), str(message[2]))
+        elif kind == "task_thumbnail":
+            self.tasks.upsert(str(message[1]), thumbnail=str(message[2]))
         elif kind == "task_output":
             self.tasks.upsert(str(message[1]), output_path=str(message[2]))
         elif kind == "task_error":
@@ -264,8 +288,10 @@ class PresentationBridge(QObject):
             # Presentation-only identity for a newly visible task: (task_created, id, url, mode)
             tid = str(message[1]) if len(message) > 1 else ""
             if tid:
-                self.tasks.upsert(tid, url=str(message[2]) if len(message) > 2 else "",
-                                  mode=str(message[3]) if len(message) > 3 else "")
+                url = str(message[2]) if len(message) > 2 else ""
+                self.tasks.upsert(tid, url=url,
+                                  mode=str(message[3]) if len(message) > 3 else "",
+                                  thumbnail=youtube_thumbnail(url))
         elif kind == "history_refresh":
             self._history_refresh = True
         elif kind == "runtime_done":

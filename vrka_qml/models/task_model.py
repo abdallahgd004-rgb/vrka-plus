@@ -22,6 +22,7 @@ class TaskListModel(QAbstractListModel):
     OutputPathRole = Qt.ItemDataRole.UserRole + 9
     UrlRole = Qt.ItemDataRole.UserRole + 10
     ModeRole = Qt.ItemDataRole.UserRole + 11
+    ThumbnailRole = Qt.ItemDataRole.UserRole + 12
 
     _ROLE_NAMES = {
         TaskIdRole: b"taskId",
@@ -35,6 +36,7 @@ class TaskListModel(QAbstractListModel):
         OutputPathRole: b"outputPath",
         UrlRole: b"url",
         ModeRole: b"mode",
+        ThumbnailRole: b"thumbnail",
     }
 
     # Presentation defaults for a row created from its first queue event.
@@ -49,6 +51,7 @@ class TaskListModel(QAbstractListModel):
         "output_path": "",
         "url": "",
         "mode": "",
+        "thumbnail": "",
     }
 
     countChanged = Signal()

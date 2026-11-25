@@ -4149,6 +4149,7 @@ def _standard_ytdlp_arguments(
         "--progress",
         "--progress-delta", "0.2",
         "--print", f"before_dl:{title_marker}%(title)s",
+        "--print", "before_dl:__VRKA_THUMBNAIL__%(thumbnail)s",
         "--print", f"after_move:{output_marker}%(filepath)s",
         "--no-overwrites",
         "--part",
@@ -4500,6 +4501,7 @@ def build_custom_ytdlp_command(task, output_folder):
         "--progress",
         "--progress-delta", "0.2",
         "--print", "before_dl:__VRKA_TITLE__%(title)s",
+        "--print", "before_dl:__VRKA_THUMBNAIL__%(thumbnail)s",
         "--print", "after_move:__VRKA_OUTPUT__%(filepath)s",
         "--no-overwrites",
         "--part",
@@ -6250,6 +6252,11 @@ class VRKADownloader:
                     playlist_index, playlist_total = map(int, item.groups())
                     task.stage = f"Playlist item {playlist_index} of {playlist_total}"
                     self.ui_queue.put(("task_metrics", task.id, task.stage, "", ""))
+            if line.startswith("__VRKA_THUMBNAIL__"):
+                thumbnail_url = line[len("__VRKA_THUMBNAIL__"):].strip()
+                if re.match(r"^https?://[^\s]+$", thumbnail_url, re.IGNORECASE):
+                    self.ui_queue.put(("task_thumbnail", task.id, thumbnail_url))
+                return
             if line.startswith("__VRKA_TITLE__"):
                 # ``--print before_dl:`` is emitted by yt-dlp immediately before
                 # the real transfer begins. HLS streams downloaded through the

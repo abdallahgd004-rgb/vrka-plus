@@ -59,6 +59,23 @@ class BridgeInitializationTests(BridgeTestBase):
 
 
 class TaskEventTests(BridgeTestBase):
+    def test_thumbnail_events_update_the_matching_task(self):
+        self.put("task_created", "t1", "https://www.youtube.com/watch?v=abcdefghijk", "video")
+        self.drain()
+        model = self.bridge.tasks
+        self.assertEqual(model.index(0).data(model.ThumbnailRole),
+                         "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg")
+        self.put("task_thumbnail", "t1", "https://cdn.example.org/cover.jpg")
+        self.drain()
+        self.assertEqual(model.index(0).data(model.ThumbnailRole), "https://cdn.example.org/cover.jpg")
+        self.assertIn(model.ThumbnailRole, self.changes[-1][2])
+
+    def test_restored_youtube_task_has_thumbnail(self):
+        self.bridge.seed_task({"taskId": "t1", "url": "https://youtu.be/abcdefghijk"})
+        model = self.bridge.tasks
+        self.assertEqual(model.index(0).data(model.ThumbnailRole),
+                         "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg")
+
     def test_status_event_inserts_task_row(self):
         self.put("task_status", "t1", "queued")
         self.drain()
