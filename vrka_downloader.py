@@ -4394,6 +4394,11 @@ def build_standard_ytdlp_command(
 
 def run_ytdlp_cli(yt_dlp_module, arguments):
     with ExitStack() as runtime:
+        if any("google.com" in arg.lower() for arg in arguments):
+            from vrka_core.google_drive import google_drive_source_fallback, is_google_drive_file_url
+
+            if any(is_google_drive_file_url(arg) for arg in arguments):
+                runtime.enter_context(google_drive_source_fallback())
         if any("reddit" in arg.lower() or "redd.it" in arg.lower() for arg in arguments):
             from vrka_core.reddit_embed import is_reddit_url, public_reddit_embeds
 

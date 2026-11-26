@@ -353,6 +353,15 @@ def classify_failure(
         )
 
     # Authentic authentication requirement (must NOT match bot challenges)
+    if "google drive video could not be accessed" in lowered:
+        return ClassificationResult(
+            action=RecoveryAction.NON_BROWSER_RECOVERABLE,
+            category=FailureCategory.AUTHENTICATION,
+            reason="Google Drive file is inaccessible or download is restricted",
+            is_recoverable=False,
+            friendly_message=("Google Drive video could not be accessed. Check sharing permissions "
+                              "and make sure downloading is allowed."),
+        )
     if (
         any(
             m in lowered

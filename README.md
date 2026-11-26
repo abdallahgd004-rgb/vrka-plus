@@ -31,6 +31,7 @@ VRKA Plus is a fork of VRKA for downloading video and audio from supported sourc
 - **Video without audio:** choose Video only when you need the video stream without a soundtrack.
 - **Parallel downloads:** eligible HTTP downloads can use multiple byte ranges; HLS/DASH transfers can download multiple fragments concurrently. The app falls back to a single connection when parallel HTTP is unavailable. Actual speed depends on the source, network and file.
 - **Public Reddit video fallback:** attempts to resolve video from Reddit's public embed when normal extraction fails. Availability depends on the post and Reddit's response.
+- **Google Drive video links:** downloads accessible shared video files; if playback metadata cannot be retrieved, it can try the original downloadable file. Access and download permissions still apply.
 - **QuickTime compatibility:** an optional YouTube format preference for videos intended to play in QuickTime on macOS.
 - **Updated branding:** a VRKA Plus icon with transparent rounded edges and an updated application name.
 
