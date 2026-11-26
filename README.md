@@ -9,6 +9,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-green?style=flat-square" alt="GPL-3.0 or later" /></a>
   </p>
   <p>
+    <a href="https://github.com/abdallahgd004-rgb/vrka-plus/releases/latest"><b>Download for macOS</b></a> ·
     <a href="#whats-new-in-vrka-plus">What's new</a> ·
     <a href="#getting-started">Getting started</a> ·
     <a href="#building-from-source">Build from source</a> ·
@@ -37,9 +38,9 @@ Existing capabilities include quality selection, audio extraction, a persistent 
 
 ## Getting started
 
-The repository currently contains source code; a VRKA Plus release package has not been published here yet. The upstream [VRKA releases](https://github.com/MaverickRox/VRKA/releases) are for the original project, not this fork.
+Download the [latest VRKA Plus release for macOS](https://github.com/abdallahgd004-rgb/vrka-plus/releases/latest). Open the `.dmg` and drag **VRKA Plus.app** to Applications. The available build requires an Apple Silicon Mac and macOS 14 or later.
 
-On Apple Silicon, build the app and disk image as described below, open the disk image and drag **VRKA Plus.app** to Applications. The app uses a local ad-hoc signature; macOS may require approval when opening a copy. See [macOS build notes](docs/BUILD_MACOS.md).
+The app uses a local ad-hoc signature and is not notarized; macOS may require approval when opening a copy. See [macOS build notes](docs/BUILD_MACOS.md). The upstream [VRKA releases](https://github.com/MaverickRox/VRKA/releases) are for the original project, not this fork.
 
 1. Open VRKA Plus and paste a video link.
 2. Choose **MP4 (Video)**, **Audio only**, or **Video only (no sound)** and select a quality or audio format.
