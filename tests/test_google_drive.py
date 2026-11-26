@@ -1,4 +1,6 @@
 import unittest
+import queue
+import threading
 from email.message import Message
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -10,6 +12,7 @@ from yt_dlp.utils import ExtractorError
 
 from vrka_core.google_drive import GoogleDriveIE, confirmation_url, google_drive_source_fallback, is_google_drive_file_url
 from vrka_core.failure_classifier import FailureCategory, classify_failure
+from vrka_downloader import DownloadTask, VRKADownloader, YTDLPCommandError
 
 VIDEO_ID = '1ruPptYDkn_0mWdM3Yxb1rjRlKCe9aMyN'
 URL = f'https://drive.google.com/file/d/{VIDEO_ID}/view?resourcekey=secret-key'
@@ -86,6 +89,17 @@ class GoogleDriveTests(unittest.TestCase):
         self.assertEqual(result.category, FailureCategory.AUTHENTICATION)
         self.assertFalse(result.is_recoverable)
         self.assertIn('sharing permissions', result.friendly_message)
+
+    def test_access_error_does_not_retry_as_a_frame_rate_problem(self):
+        downloader = VRKADownloader.__new__(VRKADownloader)
+        downloader.ui_queue = queue.Queue()
+        error = YTDLPCommandError('Access denied', category='authentication')
+        downloader._execute_ytdlp_command = MagicMock(side_effect=error)
+        task = DownloadTask('test', URL, 'video', {'fps60': True, 'quality': 'Best Available'})
+        with patch('vrka_downloader.build_standard_ytdlp_command', return_value=(None, [])):
+            with self.assertRaises(YTDLPCommandError):
+                downloader._run_standard_subprocess_task(task, '/tmp', threading.Event())
+        self.assertEqual(downloader._execute_ytdlp_command.call_count, 1)
 
 if __name__ == '__main__':
     unittest.main()

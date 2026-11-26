@@ -6646,6 +6646,7 @@ class VRKADownloader:
             execute_with_recovery()
         except YTDLPCommandError as exc:
             if (task.mode != "video" or not opts.get("fps60", False)
+                    or exc.category == "authentication"
                     or exc.reason == "quicktime_format_unavailable"):
                 raise
             self.ui_queue.put((
